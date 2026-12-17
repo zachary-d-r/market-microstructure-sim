@@ -5,7 +5,8 @@ function(mmsim_add_test name)
   target_link_libraries(${name} PRIVATE ${ARG_LIBS} GTest::gtest_main)
   mmsim_set_warnings(${name})
   mmsim_set_sanitizers(${name})
-  gtest_discover_tests(${name})
+  # TIMEOUT turns an infinite loop (e.g. in matching) into a reported failure.
+  gtest_discover_tests(${name} PROPERTIES TIMEOUT 10)
 endfunction()
 
 # Part 1

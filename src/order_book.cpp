@@ -62,7 +62,7 @@ std::optional<double> OrderBook::midprice() const {
 
     if (!ask.has_value() || !bid.has_value()) { return std::nullopt; }
     
-    return (static_cast<double>(ask.value()) + bid.value()) / 2;
+    return (static_cast<double>(ask.value()) + static_cast<double>(bid.value())) / 2;
 }
 
 // Cancel an order with the orderID. Returns true if successful, false if order does not exist
@@ -88,4 +88,52 @@ bool OrderBook::cancelOrder(OrderId id) {
     }
 
     return true;
+}
+
+bool OrderBook::canMatch(const Order &order) const {
+
+    if (order.quantity <= 0) { return false; }
+
+    if (order.side == Side::Buy) {
+        std::optional<Price> ask = bestAsk();
+        return (ask.has_value() && order.price >= ask.value());
+    }
+    else if (order.side == Side::Sell) {
+        std::optional<Price> bid = bestBid();
+        return (bid.has_value() && order.price <= bid.value());
+    }
+
+    return false;
+
+}
+
+OrderResult OrderBook::submitOrder(Order order) {
+    
+    OrderResult result;
+
+    // Make sure we have a valid order
+    result.orderAccepted = validateOrder(order);
+    if (!result.orderAccepted) { return result; }
+
+    while (canMatch(order)) {
+
+        // Get the resting order that we need to match our trade
+        std::list<Order>  &orderList = (order.side == Side::Buy) ? Asks.begin()->second : Bids.begin()->second;
+        Order &resting_order = orderList.front();
+
+        // Create trade record and set order quantities
+        Quantity executed_quantity = std::min(order.quantity, resting_order.quantity);
+        Trade trade = {resting_order.id, order.id, resting_order.price, executed_quantity, order.side};
+        result.trades.push_back(trade);
+
+        order.quantity = order.quantity - executed_quantity;
+        resting_order.quantity = resting_order.quantity - executed_quantity;
+
+        if (resting_order.quantity == 0) { cancelOrder(resting_order.id); }  // Remove our order if the resting order quantity is 0
+    }
+
+    if (order.quantity > 0) { addRestingOrder(order); }
+
+    return result;
+
 }

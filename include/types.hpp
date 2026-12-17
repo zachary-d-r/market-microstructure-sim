@@ -4,6 +4,8 @@
 // See roadmap Part 1: integer ticks, OrderId, Side, MsgType, fixed-size event.
 
 #include <cstdint>
+#include <vector>
+#include "order_book.hpp"
 
 using OrderId  = std::uint32_t;  // Uniquley identifies an order
 using Price    = std::int64_t;   // Represents a price in integer ticks
@@ -24,4 +26,17 @@ struct Order {
     Price price;
     Quantity quantity;
     Side side;
+};
+
+struct Trade {
+    OrderId makerOrderId;
+    OrderId takerOrderId;
+    Price price;
+    Quantity quantity;
+    Side takerSide;
+};
+
+struct OrderResult {
+    bool orderAccepted = false;
+    std::vector<Trade> trades;
 };

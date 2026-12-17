@@ -18,10 +18,13 @@ private:
     std::map<Price, std::list<Order>, std::less<Price>> Asks;            // We have a map that maps price to a list of orders at that price for asks
     std::unordered_map<OrderId, std::list<Order>::iterator> OrderIndex;  // This is a hash for order ids, that give us the location of that order in memory
 
+    bool canMatch(const Order &order) const;
+
 public:
     bool validateOrder(const Order &order) const;        // Make sure our order is a valid order
     bool addRestingOrder(const Order &order);            // Add a resting limit order to the order book
     bool cancelOrder(OrderId id);                        // Cancel an existing order
+    OrderResult submitOrder(Order order);                // Submit an order
 
     std::optional<Price> bestBid() const;                // Return the best bid price
     std::optional<Price> bestAsk() const;                // Return the best ask price
