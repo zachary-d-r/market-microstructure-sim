@@ -1,0 +1,22 @@
+# mmsim_set_sanitizers(<target>)
+# ASan+UBSan and TSan are mutually exclusive; run them as separate builds
+# (see the "asan" and "tsan" presets in CMakePresets.json).
+if(MMSIM_ENABLE_ASAN_UBSAN AND MMSIM_ENABLE_TSAN)
+  message(FATAL_ERROR "ASan/UBSan and TSan cannot be enabled in the same build.")
+endif()
+
+function(mmsim_set_sanitizers target)
+  if(MSVC)
+    return()
+  endif()
+  set(flags "")
+  if(MMSIM_ENABLE_ASAN_UBSAN)
+    set(flags -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
+  elseif(MMSIM_ENABLE_TSAN)
+    set(flags -fsanitize=thread -fno-omit-frame-pointer)
+  endif()
+  if(flags)
+    target_compile_options(${target} PRIVATE ${flags})
+    target_link_options(${target} PRIVATE ${flags})
+  endif()
+endfunction()

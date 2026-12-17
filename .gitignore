@@ -1,0 +1,24 @@
+# Build output
+build/
+cmake-build-*/
+out/
+
+# CMake
+CMakeUserPresets.json
+CMakeCache.txt
+CMakeFiles/
+compile_commands.json
+
+# Editors / IDEs
+.vscode/
+.idea/
+*.swp
+.cache/
+.clangd
+
+# macOS
+.DS_Store
+
+# Generated data and results (keep raw/large data out of Git)
+*.log
+results/
