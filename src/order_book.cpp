@@ -1,3 +1,66 @@
 #include "order_book.hpp"
+#include <list>
+#include <map>
+#include <unordered_map>
 
 // TODO: implement the order book here.
+
+/*
+Check our order, if it is an order for a quantity greater than 0, and the price is greater than 0, and the ID is unique, return true
+as this is a valid order. Else, return false.
+*/
+bool OrderBook::validateOrder(const Order &order) const {
+    return (order.quantity > 0 && 
+            order.price > 0 && 
+            !OrderBook::OrderIndex.contains(order.id) && 
+            (order.side == Side::Buy || 
+            order.side == Side::Sell));
+}
+
+/*
+This will add a resting order to the order book. We take in a reference to the order, and will return true or false if we succeed or fail
+*/
+bool OrderBook::addRestingOrder(const Order &order) {
+    if (!validateOrder(order)) { return false; }  // Make sure this is a valid order
+
+    std::list<Order>  &orderList = (order.side == Side::Buy) ? Bids[order.price] : Asks[order.price];  // Determine whether this is a buy or a sell order and store refrence to the appropriate list
+    
+    orderList.push_back(order);  // Append the order to the back of the appropriate list
+    std::list<Order>::iterator orderLocation = std::prev(orderList.end());  // Assign our iterator to our new order
+    OrderIndex.emplace(order.id, orderLocation);  // Store the iterator in the OrderIndex hash map
+
+    return true;
+
+}
+
+// Return the best bid PRICE. If the list is empty, we return the nulloptional value.
+std::optional<Price> OrderBook::bestBid() const {
+    if (Bids.empty()) { return std::nullopt; }
+    return Bids.begin()->first;
+}
+
+// Return the best ask PRICE. If the list is empty, we return the nulloptional value.
+std::optional<Price> OrderBook::bestAsk() const {
+    if (Asks.empty()) { return std::nullopt; }
+    return Asks.begin()->first;
+}
+
+// Return the spread of the orderbook
+std::optional<Price> OrderBook::spread() const {
+    std::optional<Price> ask = bestAsk();
+    std::optional<Price> bid = bestBid();
+
+    if (!ask.has_value() || !bid.has_value()) { return std::nullopt; }
+    
+    return ask.value() - bid.value();
+}
+
+// Return the midprice of our order book
+std::optional<double> OrderBook::midprice() const {
+    std::optional<Price> ask = bestAsk();
+    std::optional<Price> bid = bestBid();
+
+    if (!ask.has_value() || !bid.has_value()) { return std::nullopt; }
+    
+    return (static_cast<double>(ask.value()) + bid.value()) / 2;
+}
