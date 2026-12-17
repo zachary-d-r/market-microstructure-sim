@@ -1,12 +1,12 @@
-// Unit tests for OrderBook::validateOrder(), addRestingOrder(), bestBid(),
-// bestAsk(), spread() and midprice().
+// Unit tests for OrderBook::validateOrder(), addRestingOrder(), cancelOrder(),
+// bestBid(), bestAsk(), spread() and midprice().
 //
 // Scope: input validation and low-level resting-order insertion only.
 // Matching, cancel, modify and execute are not implemented yet and are not
 // tested here. addRestingOrder() is expected to insert without matching.
 //
 // Observability: the current public interface is validateOrder(),
-// addRestingOrder(), bestBid(), bestAsk(), spread() and midprice(). Whether an order ID is "active" (present in the ID index)
+// addRestingOrder(), cancelOrder(), bestBid(), bestAsk(), spread() and midprice(). Whether an order ID is "active" (present in the ID index)
 // is observed indirectly: a known-valid probe order with that ID is rejected by
 // validateOrder() if, and only if, the ID is already active.
 //
@@ -655,6 +655,388 @@ TEST_F(SpreadMidTest, RejectedOrdersDoNotAffectResult) {
 }
 
 // ===========================================================================
+// cancelOrder()
+//
+// cancelOrder(id) returns true and removes the order if `id` is resting,
+// otherwise returns false and changes nothing.
+//
+// What the public interface can and cannot show:
+// - "Removed from the ID index" is observable: the ID becomes reusable, and a
+//   second cancel of it returns false.
+// - "Order still resting" is observable: cancelOrder() on it returns true.
+// - "Empty price level removed" is observable: once better levels are gone,
+//   bestBid()/bestAsk() must skip a level whose orders were all cancelled.
+// - FIFO order within a level and remaining quantities are NOT observable
+//   yet (see OrderBookPending).
+// ===========================================================================
+
+namespace {
+
+class CancelOrderTest : public OrderBookTest {
+protected:
+    // Snapshot of every market observation value, for before/after checks.
+    struct Observed {
+        std::optional<Price>  bid;
+        std::optional<Price>  ask;
+        std::optional<Price>  spread;
+        std::optional<double> mid;
+    };
+
+    Observed observe() const {
+        return Observed{book.bestBid(), book.bestAsk(), book.spread(), book.midprice()};
+    }
+
+    void expectSameObservations(const Observed& before) const {
+        const Observed after = observe();
+        EXPECT_EQ(after.bid, before.bid);
+        EXPECT_EQ(after.ask, before.ask);
+        EXPECT_EQ(after.spread, before.spread);
+        EXPECT_EQ(after.mid, before.mid);
+    }
+
+    void expectEmptyBook() const {
+        EXPECT_EQ(book.bestBid(), std::nullopt);
+        EXPECT_EQ(book.bestAsk(), std::nullopt);
+        EXPECT_EQ(book.spread(), std::nullopt);
+        EXPECT_EQ(book.midprice(), std::nullopt);
+    }
+};
+
+}  // namespace
+
+// --- Return values ---------------------------------------- [cases 1-5] ---
+
+// 1. A resting buy can be cancelled, and its ID leaves the index.
+TEST_F(CancelOrderTest, CancelsExistingBuyOrder) {
+    ASSERT_TRUE(add(1, 9900, kQty, Side::Buy));
+    EXPECT_TRUE(book.cancelOrder(1));
+    EXPECT_FALSE(idIsActive(1));
+}
+
+// 2. A resting sell can be cancelled, and its ID leaves the index.
+TEST_F(CancelOrderTest, CancelsExistingSellOrder) {
+    ASSERT_TRUE(add(1, 10100, kQty, Side::Sell));
+    EXPECT_TRUE(book.cancelOrder(1));
+    EXPECT_FALSE(idIsActive(1));
+}
+
+// 3. Unknown ID on a non-empty book: clean false, nothing else touched.
+TEST_F(CancelOrderTest, RejectsNonexistentId) {
+    ASSERT_TRUE(add(1, 9900, kQty, Side::Buy));
+    ASSERT_TRUE(add(2, 10100, kQty, Side::Sell));
+    EXPECT_FALSE(book.cancelOrder(3));
+    EXPECT_FALSE(book.cancelOrder(0));
+    EXPECT_FALSE(book.cancelOrder(std::numeric_limits<OrderId>::max()));
+    EXPECT_TRUE(idIsActive(1));
+    EXPECT_TRUE(idIsActive(2));
+}
+
+// 4. Cancelling on an empty book must return false and must not create
+// anything (no phantom levels).
+TEST_F(CancelOrderTest, RejectsCancelOnEmptyBook) {
+    EXPECT_FALSE(book.cancelOrder(1));
+    expectEmptyBook();
+}
+
+// 5. Double cancel: first succeeds, second finds nothing. Catches a stale
+// index entry, which would mean erasing an already-erased list node.
+TEST_F(CancelOrderTest, SecondCancelOfSameIdFails) {
+    ASSERT_TRUE(add(1, 9900, kQty, Side::Buy));
+    ASSERT_TRUE(add(2, 9900, kQty, Side::Buy));
+    EXPECT_TRUE(book.cancelOrder(1));
+    EXPECT_FALSE(book.cancelOrder(1));
+    EXPECT_TRUE(idIsActive(2));
+    EXPECT_EQ(book.bestBid(), std::optional<Price>{9900});
+}
+
+// --- Position within a level --------------------------- [cases 6-9] ---
+// Three orders at one price. Cancelling any one must leave the other two
+// resting (still cancellable) and the level still present.
+
+TEST_F(CancelOrderTest, CancelsFirstOrderInLevel) {
+    ASSERT_TRUE(add(1, 9900, kQty, Side::Buy));
+    ASSERT_TRUE(add(2, 9900, kQty, Side::Buy));
+    ASSERT_TRUE(add(3, 9900, kQty, Side::Buy));
+    EXPECT_TRUE(book.cancelOrder(1));
+    EXPECT_EQ(book.bestBid(), std::optional<Price>{9900});
+    EXPECT_TRUE(book.cancelOrder(2));
+    EXPECT_TRUE(book.cancelOrder(3));
+}
+
+TEST_F(CancelOrderTest, CancelsMiddleOrderInLevel) {
+    ASSERT_TRUE(add(1, 10100, kQty, Side::Sell));
+    ASSERT_TRUE(add(2, 10100, kQty, Side::Sell));
+    ASSERT_TRUE(add(3, 10100, kQty, Side::Sell));
+    EXPECT_TRUE(book.cancelOrder(2));
+    EXPECT_EQ(book.bestAsk(), std::optional<Price>{10100});
+    EXPECT_TRUE(book.cancelOrder(1));
+    EXPECT_TRUE(book.cancelOrder(3));
+}
+
+TEST_F(CancelOrderTest, CancelsLastOrderInLevel) {
+    ASSERT_TRUE(add(1, 9900, kQty, Side::Buy));
+    ASSERT_TRUE(add(2, 9900, kQty, Side::Buy));
+    ASSERT_TRUE(add(3, 9900, kQty, Side::Buy));
+    EXPECT_TRUE(book.cancelOrder(3));
+    EXPECT_EQ(book.bestBid(), std::optional<Price>{9900});
+    EXPECT_TRUE(book.cancelOrder(1));
+    EXPECT_TRUE(book.cancelOrder(2));
+}
+
+// 9. Cancelling one order must not remove its neighbours at the same price.
+// The level only disappears after the very last order goes.
+TEST_F(CancelOrderTest, OtherOrdersAtSamePriceSurvive) {
+    ASSERT_TRUE(add(1, 9900, kQty, Side::Buy));
+    ASSERT_TRUE(add(2, 9900, kQty, Side::Buy));
+    ASSERT_TRUE(add(3, 9900, kQty, Side::Buy));
+    ASSERT_TRUE(book.cancelOrder(2));
+    EXPECT_TRUE(idIsActive(1));
+    EXPECT_TRUE(idIsActive(3));
+    ASSERT_TRUE(book.cancelOrder(1));
+    EXPECT_EQ(book.bestBid(), std::optional<Price>{9900});  // order 3 still there
+    ASSERT_TRUE(book.cancelOrder(3));
+    EXPECT_EQ(book.bestBid(), std::nullopt);
+}
+
+// --- Price levels and best prices ---------------------- [cases 11-14] ---
+
+// 11. Only order at a non-best level: that level must be erased, not left
+// empty. Observed by removing the better level and checking bestBid() skips
+// straight past the cancelled price.
+TEST_F(CancelOrderTest, EmptyLevelIsRemoved) {
+    ASSERT_TRUE(add(1, 9900, kQty, Side::Buy));
+    ASSERT_TRUE(add(2, 9800, kQty, Side::Buy));   // only order at 9800
+    ASSERT_TRUE(add(3, 9700, kQty, Side::Buy));
+    ASSERT_TRUE(book.cancelOrder(2));
+    ASSERT_TRUE(book.cancelOrder(1));
+    EXPECT_EQ(book.bestBid(), std::optional<Price>{9700});
+
+    ASSERT_TRUE(add(4, 10100, kQty, Side::Sell));
+    ASSERT_TRUE(add(5, 10200, kQty, Side::Sell)); // only order at 10200
+    ASSERT_TRUE(add(6, 10300, kQty, Side::Sell));
+    ASSERT_TRUE(book.cancelOrder(5));
+    ASSERT_TRUE(book.cancelOrder(4));
+    EXPECT_EQ(book.bestAsk(), std::optional<Price>{10300});
+}
+
+// Same idea when the only order is at the best level.
+TEST_F(CancelOrderTest, CancellingOnlyOrderAtBestRemovesLevel) {
+    ASSERT_TRUE(add(1, 9900, kQty, Side::Buy));
+    ASSERT_TRUE(book.cancelOrder(1));
+    EXPECT_EQ(book.bestBid(), std::nullopt);
+}
+
+// 12. Best bid level fully cancelled: next highest bid becomes best. Bids
+// inserted unsorted.
+TEST_F(CancelOrderTest, BestBidFallsToNextHighestLevel) {
+    ASSERT_TRUE(add(1, 9800, kQty, Side::Buy));
+    ASSERT_TRUE(add(2, 9900, kQty, Side::Buy));
+    ASSERT_TRUE(add(3, 9700, kQty, Side::Buy));
+    ASSERT_TRUE(add(4, 9900, kQty, Side::Buy));
+    ASSERT_TRUE(book.cancelOrder(2));
+    EXPECT_EQ(book.bestBid(), std::optional<Price>{9900});  // order 4 remains
+    ASSERT_TRUE(book.cancelOrder(4));
+    EXPECT_EQ(book.bestBid(), std::optional<Price>{9800});
+    ASSERT_TRUE(book.cancelOrder(1));
+    EXPECT_EQ(book.bestBid(), std::optional<Price>{9700});
+}
+
+// 13. Best ask level fully cancelled: next lowest ask becomes best.
+TEST_F(CancelOrderTest, BestAskRisesToNextLowestLevel) {
+    ASSERT_TRUE(add(1, 10200, kQty, Side::Sell));
+    ASSERT_TRUE(add(2, 10100, kQty, Side::Sell));
+    ASSERT_TRUE(add(3, 10300, kQty, Side::Sell));
+    ASSERT_TRUE(add(4, 10100, kQty, Side::Sell));
+    ASSERT_TRUE(book.cancelOrder(2));
+    EXPECT_EQ(book.bestAsk(), std::optional<Price>{10100});  // order 4 remains
+    ASSERT_TRUE(book.cancelOrder(4));
+    EXPECT_EQ(book.bestAsk(), std::optional<Price>{10200});
+    ASSERT_TRUE(book.cancelOrder(1));
+    EXPECT_EQ(book.bestAsk(), std::optional<Price>{10300});
+}
+
+// 14. Cancelling away from the top of book changes no observation value.
+TEST_F(CancelOrderTest, CancellingNonBestLevelLeavesBestUnchanged) {
+    ASSERT_TRUE(add(1, 9900, kQty, Side::Buy));
+    ASSERT_TRUE(add(2, 9800, kQty, Side::Buy));
+    ASSERT_TRUE(add(3, 10100, kQty, Side::Sell));
+    ASSERT_TRUE(add(4, 10200, kQty, Side::Sell));
+    const Observed before = observe();
+    ASSERT_TRUE(book.cancelOrder(2));
+    ASSERT_TRUE(book.cancelOrder(4));
+    expectSameObservations(before);
+}
+
+// --- Emptying the book ------------------------------- [cases 15-16] ---
+
+// 15. Cancel the whole bid side: bestBid, spread and midprice become
+// nullopt; the ask side is untouched.
+TEST_F(CancelOrderTest, CancellingAllBidsEmptiesBidSide) {
+    ASSERT_TRUE(add(1, 9900, kQty, Side::Buy));
+    ASSERT_TRUE(add(2, 9800, kQty, Side::Buy));
+    ASSERT_TRUE(add(3, 9900, kQty, Side::Buy));
+    ASSERT_TRUE(add(4, 10100, kQty, Side::Sell));
+    ASSERT_TRUE(book.cancelOrder(1));
+    ASSERT_TRUE(book.cancelOrder(2));
+    ASSERT_TRUE(book.cancelOrder(3));
+    EXPECT_EQ(book.bestBid(), std::nullopt);
+    EXPECT_EQ(book.spread(), std::nullopt);
+    EXPECT_EQ(book.midprice(), std::nullopt);
+    EXPECT_EQ(book.bestAsk(), std::optional<Price>{10100});
+}
+
+TEST_F(CancelOrderTest, CancellingAllAsksEmptiesAskSide) {
+    ASSERT_TRUE(add(1, 9900, kQty, Side::Buy));
+    ASSERT_TRUE(add(2, 10100, kQty, Side::Sell));
+    ASSERT_TRUE(add(3, 10200, kQty, Side::Sell));
+    ASSERT_TRUE(book.cancelOrder(3));
+    ASSERT_TRUE(book.cancelOrder(2));
+    EXPECT_EQ(book.bestAsk(), std::nullopt);
+    EXPECT_EQ(book.spread(), std::nullopt);
+    EXPECT_EQ(book.midprice(), std::nullopt);
+    EXPECT_EQ(book.bestBid(), std::optional<Price>{9900});
+}
+
+// 16. Cancel everything: the book must behave exactly like a new one:
+// all queries nullopt, old IDs free, every cancel fails, and it accepts
+// fresh orders normally.
+TEST_F(CancelOrderTest, CancellingEverythingGivesEmptyBook) {
+    const std::vector<OrderId> ids = {1, 2, 3, 4, 5, 6};
+    ASSERT_TRUE(add(1, 9800, kQty, Side::Buy));
+    ASSERT_TRUE(add(2, 10200, kQty, Side::Sell));
+    ASSERT_TRUE(add(3, 9900, kQty, Side::Buy));
+    ASSERT_TRUE(add(4, 10100, kQty, Side::Sell));
+    ASSERT_TRUE(add(5, 9900, kQty, Side::Buy));
+    ASSERT_TRUE(add(6, 10100, kQty, Side::Sell));
+    const std::vector<OrderId> cancelOrderSeq = {4, 1, 6, 3, 5, 2};  // mixed order on purpose
+    for (OrderId id : cancelOrderSeq) {
+        ASSERT_TRUE(book.cancelOrder(id)) << "id " << id;
+    }
+    expectEmptyBook();
+    for (OrderId id : ids) {
+        EXPECT_FALSE(idIsActive(id)) << "id " << id;
+        EXPECT_FALSE(book.cancelOrder(id)) << "id " << id;
+    }
+    ASSERT_TRUE(add(7, 9950, kQty, Side::Buy));
+    ASSERT_TRUE(add(8, 10050, kQty, Side::Sell));
+    EXPECT_EQ(book.bestBid(), std::optional<Price>{9950});
+    EXPECT_EQ(book.bestAsk(), std::optional<Price>{10050});
+}
+
+// --- ID reuse, no-op cancels, derived values -------- [cases 17-19] ---
+
+// 17. Cancel frees the ID: a new order with it (different side and price,
+// even) must be accepted, and must be cancellable in turn.
+TEST_F(CancelOrderTest, IdCanBeReusedAfterCancel) {
+    ASSERT_TRUE(add(1, 9900, kQty, Side::Buy));
+    ASSERT_TRUE(book.cancelOrder(1));
+    EXPECT_TRUE(add(1, 10100, kQty, Side::Sell));
+    EXPECT_EQ(book.bestAsk(), std::optional<Price>{10100});
+    EXPECT_EQ(book.bestBid(), std::nullopt);
+    EXPECT_TRUE(book.cancelOrder(1));
+    EXPECT_EQ(book.bestAsk(), std::nullopt);
+}
+
+// 18. A failed cancel must be a pure no-op: every observation value and
+// every resting order is exactly as before.
+TEST_F(CancelOrderTest, NonexistentCancelChangesNothing) {
+    ASSERT_TRUE(add(1, 9900, kQty, Side::Buy));
+    ASSERT_TRUE(add(2, 9800, kQty, Side::Buy));
+    ASSERT_TRUE(add(3, 10100, kQty, Side::Sell));
+    const Observed before = observe();
+    EXPECT_FALSE(book.cancelOrder(99));
+    expectSameObservations(before);
+    EXPECT_TRUE(idIsActive(1));
+    EXPECT_TRUE(idIsActive(2));
+    EXPECT_TRUE(idIsActive(3));
+}
+
+// 19. Spread and midprice follow the best levels as they are cancelled.
+TEST_F(CancelOrderTest, SpreadAndMidUpdateAfterBestLevelCancelled) {
+    ASSERT_TRUE(add(1, 9900, kQty, Side::Buy));
+    ASSERT_TRUE(add(2, 9800, kQty, Side::Buy));
+    ASSERT_TRUE(add(3, 10100, kQty, Side::Sell));
+    ASSERT_TRUE(add(4, 10300, kQty, Side::Sell));
+    ASSERT_EQ(book.spread(), std::optional<Price>{200});
+
+    ASSERT_TRUE(book.cancelOrder(1));                     // bid 9900 -> 9800
+    EXPECT_EQ(book.spread(), std::optional<Price>{300});
+    ASSERT_TRUE(book.midprice().has_value());
+    EXPECT_DOUBLE_EQ(book.midprice().value(), 9950.0);
+
+    ASSERT_TRUE(book.cancelOrder(3));                     // ask 10100 -> 10300
+    EXPECT_EQ(book.spread(), std::optional<Price>{500});
+    ASSERT_TRUE(book.midprice().has_value());
+    EXPECT_DOUBLE_EQ(book.midprice().value(), 10050.0);
+}
+
+// --- Invariants under a longer sequence ------------------------------------
+
+// Build a multi-level book, cancel a deterministic subset (first, middle and
+// last of levels, whole levels, both sides), then check:
+// - cancelled IDs are out of the index (reusable, second cancel fails);
+// - remaining orders are still resting and each can be cancelled exactly once;
+// - best prices always match the best remaining price, i.e. no empty level
+//   is ever left behind at the top of either side.
+// Run under the asan preset, this also exercises the stored list iterators.
+TEST_F(CancelOrderTest, InvariantsHoldAcrossManyCancels) {
+    // Bids: 4 levels x 3 orders; asks: 4 levels x 3 orders. ID = 1..24.
+    //   9700: 1-3    9900: 4-6    9600: 7-9    9800: 10-12
+    //  10300: 13-15 10100: 16-18 10400: 19-21 10200: 22-24
+    std::vector<Order> orders;
+    OrderId id = 1;
+    for (Price level : {9700, 9900, 9600, 9800}) {          // unsorted
+        for (int i = 0; i < 3; ++i) {
+            orders.push_back(makeOrder(id++, level, kQty + i, Side::Buy));
+        }
+    }
+    for (Price level : {10300, 10100, 10400, 10200}) {      // unsorted
+        for (int i = 0; i < 3; ++i) {
+            orders.push_back(makeOrder(id++, level, kQty + i, Side::Sell));
+        }
+    }
+    for (const Order& o : orders) {
+        ASSERT_TRUE(book.addRestingOrder(o)) << "id " << o.id;
+    }
+
+    // Cancel: whole best bid level (9900: ids 4,5,6) middle-first;
+    // first of 9700 (id 1); last of 9800 (id 12);
+    // whole best ask level (10100: ids 16,17,18) last-first; middle of 10300 (id 14).
+    const std::vector<OrderId> cancelled = {5, 4, 6, 1, 12, 18, 16, 17, 14};
+    for (OrderId c : cancelled) {
+        ASSERT_TRUE(book.cancelOrder(c)) << "id " << c;
+    }
+
+    EXPECT_EQ(book.bestBid(), std::optional<Price>{9800});
+    EXPECT_EQ(book.bestAsk(), std::optional<Price>{10200});
+
+    for (OrderId c : cancelled) {
+        EXPECT_FALSE(idIsActive(c)) << "cancelled id " << c << " still indexed";
+        EXPECT_FALSE(book.cancelOrder(c)) << "cancelled id " << c;
+    }
+
+    // Every remaining order is still resting and cancels exactly once. Cancel
+    // them best-level-first and check the best price after each level empties.
+    const std::vector<OrderId> remainingBids = {10, 11, 2, 3, 7, 8, 9};   // 9800, 9700, 9600
+    const std::vector<std::optional<Price>> bidAfter = {
+        9800, 9700, 9700, 9600, 9600, 9600, std::nullopt};
+    for (std::size_t i = 0; i < remainingBids.size(); ++i) {
+        ASSERT_TRUE(book.cancelOrder(remainingBids[i])) << "id " << remainingBids[i];
+        EXPECT_EQ(book.bestBid(), bidAfter[i]) << "after cancelling id " << remainingBids[i];
+    }
+
+    const std::vector<OrderId> remainingAsks = {22, 23, 24, 13, 15, 19, 20, 21};  // 10200, 10300, 10400
+    const std::vector<std::optional<Price>> askAfter = {
+        10200, 10200, 10300, 10300, 10400, 10400, 10400, std::nullopt};
+    for (std::size_t i = 0; i < remainingAsks.size(); ++i) {
+        ASSERT_TRUE(book.cancelOrder(remainingAsks[i])) << "id " << remainingAsks[i];
+        EXPECT_EQ(book.bestAsk(), askAfter[i]) << "after cancelling id " << remainingAsks[i];
+    }
+
+    expectEmptyBook();
+}
+
+// ===========================================================================
 // Pending: need read-only observers on OrderBook        [criteria 9, 10, 11, 12]
 //
 // The public interface has no way to see what is inside the book yet, so the
@@ -703,4 +1085,18 @@ TEST(OrderBookPending, RejectedOrderLeavesFullBookStateUnchanged) {
 // stored order's fields.
 TEST(OrderBookPending, IndexMatchesRestingOrdersExactly) {
     GTEST_SKIP() << "Needs total order count and lookup-by-ID returning the stored order.";
+}
+
+// cancelOrder() invariant: remaining orders keep their relative FIFO order
+// after a cancel from the front, middle or back of a level.
+// Needs: the order IDs at a price level, front to back (same observer as the
+// FIFO test above).
+TEST(OrderBookPending, CancelPreservesFifoOfRemainingOrders) {
+    GTEST_SKIP() << "Needs an observer for the order IDs at a price level, front to back.";
+}
+
+// cancelOrder() invariant: remaining orders keep their quantity, price and side.
+// Needs: lookup by ID returning the stored order (or per-level total quantity).
+TEST(OrderBookPending, CancelPreservesFieldsOfRemainingOrders) {
+    GTEST_SKIP() << "Needs lookup-by-ID returning the stored order, or quantity per level.";
 }

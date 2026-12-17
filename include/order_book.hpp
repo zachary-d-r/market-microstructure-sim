@@ -21,6 +21,7 @@ private:
 public:
     bool validateOrder(const Order &order) const;        // Make sure our order is a valid order
     bool addRestingOrder(const Order &order);            // Add a resting limit order to the order book
+    bool cancelOrder(OrderId id);                        // Cancel an existing order
 
     std::optional<Price> bestBid() const;                // Return the best bid price
     std::optional<Price> bestAsk() const;                // Return the best ask price

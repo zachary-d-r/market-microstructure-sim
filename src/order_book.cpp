@@ -64,3 +64,28 @@ std::optional<double> OrderBook::midprice() const {
     
     return (static_cast<double>(ask.value()) + bid.value()) / 2;
 }
+
+// Cancel an order with the orderID. Returns true if successful, false if order does not exist
+bool OrderBook::cancelOrder(OrderId id) {
+    std::unordered_map<OrderId, std::list<Order>::iterator>::iterator orderIndexLocation = OrderIndex.find(id);  // Locate our order in the order index.
+
+    if (orderIndexLocation == OrderIndex.end()) { return false; }  // Return false if our order does not exist
+    
+    // Now, retrieve the stored linked list iterator and erase the order
+    std::list<Order>::iterator order = orderIndexLocation->second;
+    std::list<Order>  &orderList = (order->side == Side::Buy) ? Bids.at(order->price) : Asks.at(order->price); 
+
+    Price price = order->price;
+    Side side = order->side;
+
+    orderList.erase(order);
+    OrderIndex.erase(orderIndexLocation);
+
+    // Check if a price level is empty, and remove it if it is
+    if (orderList.empty()) {
+        if (side == Side::Buy) { Bids.erase(price); }
+        else                   { Asks.erase(price); }
+    }
+
+    return true;
+}
