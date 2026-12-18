@@ -9,8 +9,6 @@
 #include <iterator>
 #include <optional>
 
-// TODO: declare the order book interface here.
-
 // Order book data type
 class OrderBook {
 private:

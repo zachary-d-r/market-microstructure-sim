@@ -3,25 +3,22 @@
 #include <map>
 #include <unordered_map>
 
-// TODO: implement the order book here.
-
 /*
 Check our order, if it is an order for a quantity greater than 0, and the price is greater than 0, and the ID is unique, return true
 as this is a valid order. Else, return false.
 */
 bool OrderBook::validateOrder(const Order &order) const {
-    return (order.quantity > 0 && 
-            order.price > 0 && 
-            !OrderBook::OrderIndex.contains(order.id) && 
-            (order.side == Side::Buy || 
-            order.side == Side::Sell));
+    return (order.quantity > 0 &&
+            !OrderBook::OrderIndex.contains(order.id) &&
+            (order.side == Side::Buy || order.side == Side::Sell) &&
+            ((order.orderType == OrderType::Limit && order.price > 0) || (order.orderType == OrderType::Market && order.price == 0)));
 }
 
 /*
 This will add a resting order to the order book. We take in a reference to the order, and will return true or false if we succeed or fail
 */
 bool OrderBook::addRestingOrder(const Order &order) {
-    if (!validateOrder(order)) { return false; }  // Make sure this is a valid order
+    if (!validateOrder(order) || order.orderType == OrderType::Market) { return false; }  // Make sure this is a valid order
 
     std::list<Order>  &orderList = (order.side == Side::Buy) ? Bids[order.price] : Asks[order.price];  // Determine whether this is a buy or a sell order and store refrence to the appropriate list
     
@@ -96,11 +93,11 @@ bool OrderBook::canMatch(const Order &order) const {
 
     if (order.side == Side::Buy) {
         std::optional<Price> ask = bestAsk();
-        return (ask.has_value() && order.price >= ask.value());
+        return (ask.has_value() && (order.orderType == OrderType::Market || order.price >= ask.value()));
     }
     else if (order.side == Side::Sell) {
         std::optional<Price> bid = bestBid();
-        return (bid.has_value() && order.price <= bid.value());
+        return (bid.has_value() && (order.orderType == OrderType::Market || order.price <= bid.value()));
     }
 
     return false;
@@ -132,7 +129,7 @@ OrderResult OrderBook::submitOrder(Order order) {
         if (resting_order.quantity == 0) { cancelOrder(resting_order.id); }  // Remove our order if the resting order quantity is 0
     }
 
-    if (order.quantity > 0) { addRestingOrder(order); }
+    if (order.orderType == OrderType::Limit && order.quantity > 0) { addRestingOrder(order); }
 
     return result;
 

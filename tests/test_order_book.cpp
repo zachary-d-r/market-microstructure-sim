@@ -1,5 +1,5 @@
 // Unit tests for OrderBook::validateOrder(), addRestingOrder(), cancelOrder(),
-// submitOrder(), bestBid(), bestAsk(), spread() and midprice().
+// submitOrder() (limit and market), bestBid(), bestAsk(), spread() and midprice().
 //
 // Scope: input validation and low-level resting-order insertion only.
 // Matching, cancel, modify and execute are not implemented yet and are not
@@ -1743,6 +1743,571 @@ TEST(SubmitOrderDeterminism, IdenticalSequencesGiveIdenticalTrades) {
         totalTrades += ra.trades.size();
     }
     EXPECT_GT(totalTrades, 0u) << "sequence never traded; test is not exercising matching";
+    EXPECT_EQ(a.bestBid(), b.bestBid());
+    EXPECT_EQ(a.bestAsk(), b.bestAsk());
+}
+
+// ===========================================================================
+// Market orders
+//
+// A market order has orderType == OrderType::Market and price == 0. It
+// matches against the opposite side at the resting orders' prices with no
+// price limit, and any unfilled quantity is discarded: it never rests and
+// never enters the ID index.
+//
+// Discarded quantity is not reported by OrderResult, so it is computed as
+// (submitted quantity - executed quantity) and checked against what is left
+// in the book.
+// ===========================================================================
+
+namespace {
+
+Order makeMarketOrder(OrderId id, Quantity qty, Side side) {
+    Order o = makeOrder(id, 0, qty, side);
+    o.orderType = OrderType::Market;
+    return o;
+}
+
+OrderType invalidOrderType(std::uint8_t raw) { return static_cast<OrderType>(raw); }
+
+class MarketOrderTest : public SubmitOrderTest {
+protected:
+    OrderResult submitMarket(OrderId id, Quantity qty, Side side) {
+        return book.submitOrder(makeMarketOrder(id, qty, side));
+    }
+};
+
+}  // namespace
+
+// --- Order type and validation ---------------------------- [cases 1-10] ---
+
+// 1. Existing code that never mentions OrderType must keep meaning "limit".
+TEST(OrderTypeDefault, OrderWithoutTypeIsLimit) {
+    const Order braced{1, 100, 10, Side::Buy};
+    EXPECT_EQ(braced.orderType, OrderType::Limit);
+    const Order valueInit{};
+    EXPECT_EQ(valueInit.orderType, OrderType::Limit);
+    Order assigned;
+    assigned.id = 1;
+    assigned.price = 100;
+    assigned.quantity = 10;
+    assigned.side = Side::Sell;
+    EXPECT_EQ(assigned.orderType, OrderType::Limit);
+}
+
+// 2. Market buys and sells at price 0 are valid.
+TEST_F(MarketOrderTest, AcceptsMarketOrdersAtPriceZero) {
+    EXPECT_TRUE(book.validateOrder(makeMarketOrder(1, kQty, Side::Buy)));
+    EXPECT_TRUE(book.validateOrder(makeMarketOrder(2, kQty, Side::Sell)));
+    EXPECT_TRUE(submitMarket(1, kQty, Side::Buy).orderAccepted);
+    EXPECT_TRUE(submitMarket(2, kQty, Side::Sell).orderAccepted);
+}
+
+// 3. A market order carrying a positive price is malformed (it looks like a
+// limit) and is rejected.
+TEST_F(MarketOrderTest, RejectsMarketOrderWithPositivePrice) {
+    ASSERT_TRUE(add(1, 10100, kQty, Side::Sell));
+    for (Price p : std::vector<Price>{1, 10100, std::numeric_limits<Price>::max()}) {
+        SCOPED_TRACE(::testing::Message() << "price " << p);
+        Order o = makeMarketOrder(2, kQty, Side::Buy);
+        o.price = p;
+        EXPECT_FALSE(book.validateOrder(o));
+        const OrderResult r = book.submitOrder(o);
+        EXPECT_FALSE(r.orderAccepted);
+        EXPECT_TRUE(r.trades.empty());
+    }
+}
+
+// 4. Negative prices are rejected for market orders too.
+TEST_F(MarketOrderTest, RejectsMarketOrderWithNegativePrice) {
+    ASSERT_TRUE(add(1, 9900, kQty, Side::Buy));
+    for (Price p : std::vector<Price>{-1, std::numeric_limits<Price>::min()}) {
+        SCOPED_TRACE(::testing::Message() << "price " << p);
+        Order o = makeMarketOrder(2, kQty, Side::Sell);
+        o.price = p;
+        const OrderResult r = book.submitOrder(o);
+        EXPECT_FALSE(r.orderAccepted);
+        EXPECT_TRUE(r.trades.empty());
+    }
+}
+
+// 5. Zero and negative quantities are rejected.
+TEST_F(MarketOrderTest, RejectsMarketOrderWithBadQuantity) {
+    ASSERT_TRUE(add(1, 10100, kQty, Side::Sell));
+    for (Quantity q : std::vector<Quantity>{0, -1, std::numeric_limits<Quantity>::min()}) {
+        SCOPED_TRACE(::testing::Message() << "quantity " << q);
+        const OrderResult r = submitMarket(2, q, Side::Buy);
+        EXPECT_FALSE(r.orderAccepted);
+        EXPECT_TRUE(r.trades.empty());
+    }
+}
+
+// 6. Invalid Side values are rejected for market orders.
+TEST_F(MarketOrderTest, RejectsMarketOrderWithInvalidSide) {
+    ASSERT_TRUE(add(1, 9900, kQty, Side::Buy));
+    ASSERT_TRUE(add(2, 10100, kQty, Side::Sell));
+    const OrderResult r = submitMarket(3, kQty, invalidSide(2));
+    EXPECT_FALSE(r.orderAccepted);
+    EXPECT_TRUE(r.trades.empty());
+}
+
+// 7. OrderType values other than Limit and Market are rejected, at both a
+// limit-style price and price 0.
+TEST_F(MarketOrderTest, RejectsInvalidOrderType) {
+    ASSERT_TRUE(add(1, 10100, kQty, Side::Sell));
+    for (std::uint8_t raw : {std::uint8_t{2}, std::uint8_t{255}}) {
+        for (Price p : std::vector<Price>{0, 10100}) {
+            SCOPED_TRACE(::testing::Message() << "raw type " << int{raw} << ", price " << p);
+            Order o = makeOrder(2, p, kQty, Side::Buy);
+            o.orderType = invalidOrderType(raw);
+            EXPECT_FALSE(book.validateOrder(o));
+            const OrderResult r = book.submitOrder(o);
+            EXPECT_FALSE(r.orderAccepted);
+            EXPECT_TRUE(r.trades.empty());
+        }
+    }
+}
+
+// 8. A market order reusing an active resting ID is rejected, even though it
+// would otherwise trade.
+TEST_F(MarketOrderTest, RejectsMarketOrderWithDuplicateId) {
+    ASSERT_TRUE(add(1, 10100, kQty, Side::Sell));
+    ASSERT_TRUE(add(2, 9900, kQty, Side::Buy));
+    EXPECT_FALSE(submitMarket(1, kQty, Side::Buy).orderAccepted);
+    EXPECT_FALSE(submitMarket(2, kQty, Side::Sell).orderAccepted);
+    EXPECT_FALSE(submitMarket(1, kQty, Side::Sell).orderAccepted);
+}
+
+// 9. Allowing price 0 for market orders must not let limit orders through
+// at price 0 or below.
+TEST_F(MarketOrderTest, LimitOrdersStillRejectZeroAndNegativePrice) {
+    for (Price p : std::vector<Price>{0, -1}) {
+        SCOPED_TRACE(::testing::Message() << "price " << p);
+        EXPECT_FALSE(book.validateOrder(makeOrder(1, p, kQty, Side::Buy)));
+        EXPECT_FALSE(submit(1, p, kQty, Side::Buy).orderAccepted);
+        EXPECT_FALSE(submit(2, p, kQty, Side::Sell).orderAccepted);
+        EXPECT_FALSE(add(3, p, kQty, Side::Sell));
+    }
+    EXPECT_EQ(book.bestBid(), std::nullopt);
+    EXPECT_EQ(book.bestAsk(), std::nullopt);
+}
+
+// 10. Rejected market orders leave the book exactly as it was: same best
+// prices and the same resting quantities.
+TEST_F(MarketOrderTest, RejectedMarketOrdersDoNotTouchBook) {
+    ASSERT_TRUE(add(1, 9900, 5, Side::Buy));
+    ASSERT_TRUE(add(2, 10100, 7, Side::Sell));
+    Order positivePrice = makeMarketOrder(3, kQty, Side::Buy);
+    positivePrice.price = 10100;
+    Order badType = makeMarketOrder(4, kQty, Side::Sell);
+    badType.orderType = invalidOrderType(7);
+    EXPECT_FALSE(book.submitOrder(positivePrice).orderAccepted);
+    EXPECT_FALSE(book.submitOrder(badType).orderAccepted);
+    EXPECT_FALSE(submitMarket(5, 0, Side::Buy).orderAccepted);
+    EXPECT_FALSE(submitMarket(1, kQty, Side::Sell).orderAccepted);   // duplicate
+    EXPECT_FALSE(submitMarket(6, kQty, invalidSide(3)).orderAccepted);
+    EXPECT_EQ(book.bestBid(), std::optional<Price>{9900});
+    EXPECT_EQ(book.bestAsk(), std::optional<Price>{10100});
+    expectTrades(drainAsks(), {{2, kDrainBuyId, 10100, 7, Side::Buy}});
+    expectTrades(drainBids(), {{1, kDrainSellId, 9900, 5, Side::Sell}});
+}
+
+// --- Execution ------------------------------------------- [cases 11-17] ---
+
+// 11. Market buy takes the best (lowest) ask.
+TEST_F(MarketOrderTest, MarketBuyHitsBestAsk) {
+    ASSERT_TRUE(add(1, 10200, 5, Side::Sell));
+    ASSERT_TRUE(add(2, 10100, 5, Side::Sell));
+    expectTrades(submitMarket(3, 5, Side::Buy).trades, {{2, 3, 10100, 5, Side::Buy}});
+    EXPECT_EQ(book.bestAsk(), std::optional<Price>{10200});
+}
+
+// 12. Market sell takes the best (highest) bid.
+TEST_F(MarketOrderTest, MarketSellHitsBestBid) {
+    ASSERT_TRUE(add(1, 9800, 5, Side::Buy));
+    ASSERT_TRUE(add(2, 9900, 5, Side::Buy));
+    expectTrades(submitMarket(3, 5, Side::Sell).trades, {{2, 3, 9900, 5, Side::Sell}});
+    EXPECT_EQ(book.bestBid(), std::optional<Price>{9800});
+}
+
+// 13. Market buy walks asks lowest first, with no price limit (it goes all
+// the way to 10300). Levels inserted unsorted.
+TEST_F(MarketOrderTest, MarketBuyWalksAsksAscending) {
+    ASSERT_TRUE(add(1, 10300, 5, Side::Sell));
+    ASSERT_TRUE(add(2, 10100, 5, Side::Sell));
+    ASSERT_TRUE(add(3, 10200, 5, Side::Sell));
+    expectTrades(submitMarket(4, 15, Side::Buy).trades,
+                 {{2, 4, 10100, 5, Side::Buy},
+                  {3, 4, 10200, 5, Side::Buy},
+                  {1, 4, 10300, 5, Side::Buy}});
+}
+
+// 14. Market sell walks bids highest first. A market sell has price 0, so a
+// buggy "price <= bid" style check would still match; the order of fills is
+// what this test pins down.
+TEST_F(MarketOrderTest, MarketSellWalksBidsDescending) {
+    ASSERT_TRUE(add(1, 9800, 5, Side::Buy));
+    ASSERT_TRUE(add(2, 9900, 5, Side::Buy));
+    ASSERT_TRUE(add(3, 9700, 5, Side::Buy));
+    expectTrades(submitMarket(4, 15, Side::Sell).trades,
+                 {{2, 4, 9900, 5, Side::Sell},
+                  {1, 4, 9800, 5, Side::Sell},
+                  {3, 4, 9700, 5, Side::Sell}});
+}
+
+// 15. Within a level, oldest order fills first.
+TEST_F(MarketOrderTest, MarketOrderRespectsFifo) {
+    ASSERT_TRUE(add(1, 10100, 3, Side::Sell));
+    ASSERT_TRUE(add(2, 10100, 4, Side::Sell));
+    ASSERT_TRUE(add(3, 10100, 5, Side::Sell));
+    expectTrades(submitMarket(4, 12, Side::Buy).trades,
+                 {{1, 4, 10100, 3, Side::Buy},
+                  {2, 4, 10100, 4, Side::Buy},
+                  {3, 4, 10100, 5, Side::Buy}});
+}
+
+// 16. No trade may ever print at the market order's own price of 0.
+TEST_F(MarketOrderTest, ExecutesAtRestingPricesNeverZero) {
+    ASSERT_TRUE(add(1, 9900, 5, Side::Buy));
+    ASSERT_TRUE(add(2, 9850, 5, Side::Buy));
+    ASSERT_TRUE(add(3, 10100, 5, Side::Sell));
+    ASSERT_TRUE(add(4, 10150, 5, Side::Sell));
+    const OrderResult buy  = submitMarket(5, 10, Side::Buy);
+    const OrderResult sell = submitMarket(6, 10, Side::Sell);
+    ASSERT_EQ(buy.trades.size(), 2u);
+    ASSERT_EQ(sell.trades.size(), 2u);
+    EXPECT_EQ(buy.trades[0].price, 10100);
+    EXPECT_EQ(buy.trades[1].price, 10150);
+    EXPECT_EQ(sell.trades[0].price, 9900);
+    EXPECT_EQ(sell.trades[1].price, 9850);
+}
+
+// 17. Every trade field, for a market buy and a market sell taker.
+TEST_F(MarketOrderTest, TradeFieldsForMarketTakers) {
+    ASSERT_TRUE(add(11, 10150, 8, Side::Sell));
+    ASSERT_TRUE(add(33, 9850, 2, Side::Buy));
+    expectTrades(submitMarket(22, 3, Side::Buy).trades, {{11, 22, 10150, 3, Side::Buy}});
+    expectTrades(submitMarket(44, 2, Side::Sell).trades, {{33, 44, 9850, 2, Side::Sell}});
+}
+
+// --- Partial and complete fills -------------------------- [cases 18-25] ---
+
+// 18. Market order smaller than the resting order: resting keeps the rest.
+TEST_F(MarketOrderTest, SmallerThanAvailableLiquidity) {
+    ASSERT_TRUE(add(1, 10100, 10, Side::Sell));
+    expectTrades(submitMarket(2, 4, Side::Buy).trades, {{1, 2, 10100, 4, Side::Buy}});
+    EXPECT_EQ(book.bestAsk(), std::optional<Price>{10100});
+    expectTrades(drainAsks(), {{1, kDrainBuyId, 10100, 6, Side::Buy}});
+}
+
+// 19. Exactly equal to all available liquidity: side becomes empty.
+TEST_F(MarketOrderTest, ExactlyEqualToAvailableLiquidity) {
+    ASSERT_TRUE(add(1, 10100, 4, Side::Sell));
+    ASSERT_TRUE(add(2, 10200, 6, Side::Sell));
+    expectTrades(submitMarket(3, 10, Side::Buy).trades,
+                 {{1, 3, 10100, 4, Side::Buy}, {2, 3, 10200, 6, Side::Buy}});
+    EXPECT_EQ(book.bestAsk(), std::nullopt);
+    EXPECT_EQ(book.bestBid(), std::nullopt);
+}
+
+// 20 + 21. Larger than all liquidity: everything trades, and the leftover
+// (25 - 10 = 15) is discarded, not rested (no bid appears, at 0 or anywhere).
+TEST_F(MarketOrderTest, LargerThanAllLiquidityDiscardsRemainder) {
+    ASSERT_TRUE(add(1, 10100, 4, Side::Sell));
+    ASSERT_TRUE(add(2, 10200, 6, Side::Sell));
+    const OrderResult r = submitMarket(3, 25, Side::Buy);
+    EXPECT_TRUE(r.orderAccepted);
+    expectTrades(r.trades, {{1, 3, 10100, 4, Side::Buy}, {2, 3, 10200, 6, Side::Buy}});
+    EXPECT_EQ(book.bestAsk(), std::nullopt);
+    EXPECT_EQ(book.bestBid(), std::nullopt);
+    EXPECT_FALSE(idIsActive(3));
+    EXPECT_FALSE(book.cancelOrder(3));
+}
+
+// Same for a market sell larger than all bids.
+TEST_F(MarketOrderTest, MarketSellLargerThanAllBidsDiscardsRemainder) {
+    ASSERT_TRUE(add(1, 9900, 3, Side::Buy));
+    const OrderResult r = submitMarket(2, 8, Side::Sell);
+    expectTrades(r.trades, {{1, 2, 9900, 3, Side::Sell}});
+    EXPECT_EQ(book.bestBid(), std::nullopt);
+    EXPECT_EQ(book.bestAsk(), std::nullopt);
+    EXPECT_FALSE(idIsActive(2));
+}
+
+// 22. Market buy with no asks (bids present): accepted, no trades, and the
+// bid side is untouched.
+TEST_F(MarketOrderTest, MarketBuyWithNoAsks) {
+    ASSERT_TRUE(add(1, 9900, 5, Side::Buy));
+    const OrderResult r = submitMarket(2, 5, Side::Buy);
+    EXPECT_TRUE(r.orderAccepted);
+    EXPECT_TRUE(r.trades.empty());
+    EXPECT_EQ(book.bestBid(), std::optional<Price>{9900});
+    EXPECT_EQ(book.bestAsk(), std::nullopt);
+    EXPECT_FALSE(idIsActive(2));
+}
+
+// 23. Market sell with no bids (asks present): accepted, no trades.
+TEST_F(MarketOrderTest, MarketSellWithNoBids) {
+    ASSERT_TRUE(add(1, 10100, 5, Side::Sell));
+    const OrderResult r = submitMarket(2, 5, Side::Sell);
+    EXPECT_TRUE(r.orderAccepted);
+    EXPECT_TRUE(r.trades.empty());
+    EXPECT_EQ(book.bestAsk(), std::optional<Price>{10100});
+    EXPECT_EQ(book.bestBid(), std::nullopt);
+    EXPECT_FALSE(idIsActive(2));
+}
+
+// 24. Empty book: accepted, no trades, book stays empty.
+TEST_F(MarketOrderTest, MarketOrdersIntoEmptyBook) {
+    const OrderResult buy  = submitMarket(1, 5, Side::Buy);
+    const OrderResult sell = submitMarket(2, 5, Side::Sell);
+    EXPECT_TRUE(buy.orderAccepted);
+    EXPECT_TRUE(buy.trades.empty());
+    EXPECT_TRUE(sell.orderAccepted);
+    EXPECT_TRUE(sell.trades.empty());
+    EXPECT_EQ(book.bestBid(), std::nullopt);
+    EXPECT_EQ(book.bestAsk(), std::nullopt);
+}
+
+// 25. A partially filled resting order stays at the front of its queue.
+TEST_F(MarketOrderTest, PartiallyFilledRestingKeepsPriority) {
+    ASSERT_TRUE(add(1, 10100, 10, Side::Sell));
+    ASSERT_TRUE(add(2, 10100, 10, Side::Sell));
+    expectTrades(submitMarket(3, 4, Side::Buy).trades, {{1, 3, 10100, 4, Side::Buy}});
+    expectTrades(submitMarket(4, 8, Side::Buy).trades,
+                 {{1, 4, 10100, 6, Side::Buy}, {2, 4, 10100, 2, Side::Buy}});
+}
+
+// --- Book invariants ------------------------------------- [cases 26-35] ---
+
+// 26. The low-level insert refuses market orders, valid or not.
+TEST_F(MarketOrderTest, AddRestingOrderRejectsMarketOrders) {
+    EXPECT_FALSE(book.addRestingOrder(makeMarketOrder(1, kQty, Side::Buy)));
+    EXPECT_FALSE(book.addRestingOrder(makeMarketOrder(2, kQty, Side::Sell)));
+    EXPECT_EQ(book.bestBid(), std::nullopt);
+    EXPECT_EQ(book.bestAsk(), std::nullopt);
+    EXPECT_FALSE(idIsActive(1));
+    EXPECT_FALSE(idIsActive(2));
+}
+
+// 27. A market order must never create a level at price 0, whether it
+// trades, partly trades, or finds nothing.
+TEST_F(MarketOrderTest, NeverCreatesPriceLevelAtZero) {
+    submitMarket(1, 5, Side::Buy);                 // empty book
+    submitMarket(2, 5, Side::Sell);
+    EXPECT_EQ(book.bestBid(), std::nullopt);
+    EXPECT_EQ(book.bestAsk(), std::nullopt);
+
+    ASSERT_TRUE(add(3, 10100, 2, Side::Sell));
+    submitMarket(4, 5, Side::Buy);                 // partial, remainder discarded
+    EXPECT_EQ(book.bestBid(), std::nullopt);       // a 0 bid would show here
+
+    ASSERT_TRUE(add(5, 9900, 2, Side::Buy));
+    submitMarket(6, 5, Side::Sell);
+    EXPECT_EQ(book.bestAsk(), std::nullopt);       // a 0 ask would show here
+}
+
+// 28. Market order IDs never become active, so the same ID can be reused
+// straight away by any order.
+TEST_F(MarketOrderTest, MarketOrderIdsNeverEnterIndex) {
+    ASSERT_TRUE(add(1, 10100, 2, Side::Sell));
+    submitMarket(7, 5, Side::Buy);                 // trades then discards
+    EXPECT_FALSE(idIsActive(7));
+    submitMarket(8, 5, Side::Sell);                // nothing to trade with
+    EXPECT_FALSE(idIsActive(8));
+    EXPECT_TRUE(submit(7, 9900, 5, Side::Buy).orderAccepted);
+    EXPECT_TRUE(submitMarket(8, 1, Side::Sell).orderAccepted);
+}
+
+// 29. Resting orders filled by a market order leave the index.
+TEST_F(MarketOrderTest, FilledRestingOrdersLeaveIndex) {
+    ASSERT_TRUE(add(1, 10100, 3, Side::Sell));
+    ASSERT_TRUE(add(2, 10200, 3, Side::Sell));
+    ASSERT_TRUE(add(3, 10300, 3, Side::Sell));
+    submitMarket(4, 6, Side::Buy);
+    EXPECT_FALSE(idIsActive(1));
+    EXPECT_FALSE(idIsActive(2));
+    EXPECT_TRUE(idIsActive(3));
+    EXPECT_FALSE(book.cancelOrder(1));
+}
+
+// 30. After a market sweep that ends exactly on an order boundary, there is
+// no empty level and no zero-quantity order left.
+TEST_F(MarketOrderTest, NoEmptyLevelsOrZeroQuantityOrdersRemain) {
+    ASSERT_TRUE(add(1, 10100, 5, Side::Sell));
+    ASSERT_TRUE(add(2, 10100, 5, Side::Sell));
+    ASSERT_TRUE(add(3, 10200, 5, Side::Sell));
+    ASSERT_TRUE(add(4, 10300, 5, Side::Sell));
+    submitMarket(5, 15, Side::Buy);                // ends exactly after id 3
+    EXPECT_EQ(book.bestAsk(), std::optional<Price>{10300});
+    const std::vector<Trade> rest = drainAsks();
+    for (const Trade& t : rest) {
+        EXPECT_GT(t.quantity, 0) << "zero-quantity order left (maker " << t.makerOrderId << ")";
+    }
+    expectTrades(rest, {{4, kDrainBuyId, 10300, 5, Side::Buy}});
+}
+
+// 31. Best prices, spread and midprice follow market executions.
+TEST_F(MarketOrderTest, MarketObservationsUpdate) {
+    ASSERT_TRUE(add(1, 9900, 5, Side::Buy));
+    ASSERT_TRUE(add(2, 9800, 5, Side::Buy));
+    ASSERT_TRUE(add(3, 10100, 5, Side::Sell));
+    ASSERT_TRUE(add(4, 10300, 5, Side::Sell));
+
+    submitMarket(5, 5, Side::Buy);                 // ask 10100 gone
+    EXPECT_EQ(book.bestAsk(), std::optional<Price>{10300});
+    EXPECT_EQ(book.spread(), std::optional<Price>{400});
+    ASSERT_TRUE(book.midprice().has_value());
+    EXPECT_DOUBLE_EQ(book.midprice().value(), 10100.0);
+
+    submitMarket(6, 7, Side::Sell);                // bid 9900 gone, 9800 down to 3
+    EXPECT_EQ(book.bestBid(), std::optional<Price>{9800});
+    EXPECT_EQ(book.spread(), std::optional<Price>{500});
+    ASSERT_TRUE(book.midprice().has_value());
+    EXPECT_DOUBLE_EQ(book.midprice().value(), 10050.0);
+
+    submitMarket(7, 100, Side::Sell);              // bid side emptied
+    EXPECT_EQ(book.bestBid(), std::nullopt);
+    EXPECT_EQ(book.spread(), std::nullopt);
+    EXPECT_EQ(book.midprice(), std::nullopt);
+}
+
+// 32. A market buy must not touch the bid side or asks it did not reach.
+TEST_F(MarketOrderTest, UnaffectedRestingOrdersUnchanged) {
+    ASSERT_TRUE(add(1, 9900, 4, Side::Buy));
+    ASSERT_TRUE(add(2, 9800, 6, Side::Buy));
+    ASSERT_TRUE(add(3, 10100, 5, Side::Sell));
+    ASSERT_TRUE(add(4, 10200, 7, Side::Sell));
+    ASSERT_TRUE(add(5, 10200, 8, Side::Sell));
+    submitMarket(6, 5, Side::Buy);                 // only touches id 3
+    expectTrades(drainAsks(), {{4, kDrainBuyId, 10200, 7, Side::Buy},
+                               {5, kDrainBuyId, 10200, 8, Side::Buy}});
+    expectTrades(drainBids(), {{1, kDrainSellId, 9900, 4, Side::Sell},
+                               {2, kDrainSellId, 9800, 6, Side::Sell}});
+}
+
+// 33. Orders left after market executions can be cancelled exactly once.
+TEST_F(MarketOrderTest, RemainingOrdersCanBeCancelled) {
+    ASSERT_TRUE(add(1, 10100, 5, Side::Sell));
+    ASSERT_TRUE(add(2, 10100, 5, Side::Sell));
+    ASSERT_TRUE(add(3, 9900, 5, Side::Buy));
+    submitMarket(4, 7, Side::Buy);                 // fills 1, partially 2
+    EXPECT_FALSE(book.cancelOrder(1));
+    EXPECT_TRUE(book.cancelOrder(2));
+    EXPECT_TRUE(book.cancelOrder(3));
+    EXPECT_FALSE(book.cancelOrder(2));
+    EXPECT_FALSE(book.cancelOrder(4));
+    EXPECT_EQ(book.bestBid(), std::nullopt);
+    EXPECT_EQ(book.bestAsk(), std::nullopt);
+}
+
+// 34. submitOrder() must not modify the caller's market Order.
+TEST_F(MarketOrderTest, CallerOrderIsUnchanged) {
+    ASSERT_TRUE(add(1, 10100, 4, Side::Sell));
+    const Order original = makeMarketOrder(2, 10, Side::Buy);
+    Order passed = original;
+    book.submitOrder(passed);
+    EXPECT_EQ(passed.id, original.id);
+    EXPECT_EQ(passed.price, original.price);
+    EXPECT_EQ(passed.quantity, original.quantity);
+    EXPECT_EQ(passed.side, original.side);
+    EXPECT_EQ(passed.orderType, original.orderType);
+}
+
+// 35. Executed + discarded == submitted. Discarded is not reported directly,
+// so check that the book lost exactly the executed quantity and nothing of
+// the market order was left resting.
+TEST_F(MarketOrderTest, ExecutedPlusDiscardedEqualsSubmitted) {
+    ASSERT_TRUE(add(1, 10100, 3, Side::Sell));
+    ASSERT_TRUE(add(2, 10200, 4, Side::Sell));
+    const Quantity bookBefore = 3 + 4;
+    const Quantity submitted  = 12;
+    const OrderResult r = submitMarket(3, submitted, Side::Buy);
+    const Quantity executed  = totalQuantity(r.trades);
+    const Quantity discarded = submitted - executed;
+    EXPECT_EQ(executed, 7);
+    EXPECT_EQ(discarded, 5);
+    EXPECT_EQ(executed + discarded, submitted);
+    const Quantity bookAfter = totalQuantity(drainAsks());
+    EXPECT_EQ(bookBefore - bookAfter, executed);
+    EXPECT_EQ(totalQuantity(drainBids()), 0) << "part of the market order rested";
+}
+
+// --- Regression ------------------------------------------ [cases 36-38] ---
+
+// 36. Market orders, limit orders and cancels interleaved, with the exact
+// expected trades at each step.
+TEST_F(MarketOrderTest, InterleavedMarketLimitAndCancel) {
+    expectTrades(submit(1, 10100, 5, Side::Sell).trades, {});
+    expectTrades(submit(2, 10200, 5, Side::Sell).trades, {});
+    expectTrades(submit(3, 9900, 5, Side::Buy).trades, {});
+    expectTrades(submitMarket(4, 3, Side::Buy).trades, {{1, 4, 10100, 3, Side::Buy}});
+    ASSERT_TRUE(book.cancelOrder(1));              // cancel the partial remainder
+    EXPECT_EQ(book.bestAsk(), std::optional<Price>{10200});
+    expectTrades(submit(5, 10200, 2, Side::Buy).trades, {{2, 5, 10200, 2, Side::Buy}});
+    expectTrades(submitMarket(6, 4, Side::Sell).trades, {{3, 6, 9900, 4, Side::Sell}});
+    expectTrades(submit(7, 9950, 6, Side::Buy).trades, {});
+    expectTrades(submitMarket(8, 8, Side::Sell).trades,
+                 {{7, 8, 9950, 6, Side::Sell}, {3, 8, 9900, 1, Side::Sell}});
+    EXPECT_EQ(book.bestBid(), std::nullopt);
+    EXPECT_EQ(book.bestAsk(), std::optional<Price>{10200});
+    ASSERT_TRUE(book.cancelOrder(2));
+    EXPECT_EQ(book.bestAsk(), std::nullopt);
+}
+
+// 37. After a market order empties the ask side, new limit orders behave
+// normally: a buy rests, a sell rests above it, then a crossing buy trades.
+TEST_F(MarketOrderTest, LimitOrdersWorkAfterSideExhausted) {
+    ASSERT_TRUE(add(1, 10100, 5, Side::Sell));
+    submitMarket(2, 50, Side::Buy);
+    ASSERT_EQ(book.bestAsk(), std::nullopt);
+
+    expectTrades(submit(3, 10000, 5, Side::Buy).trades, {});
+    EXPECT_EQ(book.bestBid(), std::optional<Price>{10000});
+    expectTrades(submit(4, 10050, 5, Side::Sell).trades, {});
+    EXPECT_EQ(book.bestAsk(), std::optional<Price>{10050});
+    expectTrades(submit(5, 10050, 2, Side::Buy).trades, {{4, 5, 10050, 2, Side::Buy}});
+    expectTrades(submit(6, 9990, 1, Side::Sell).trades, {{3, 6, 10000, 1, Side::Sell}});
+    expectUncrossed();
+}
+
+// 38. Identical sequences of mixed market and limit orders give identical
+// trades on two fresh books.
+TEST(MarketOrderDeterminism, IdenticalSequencesGiveIdenticalTrades) {
+    std::vector<Order> sequence;
+    std::mt19937_64 rng(4242);
+    std::uniform_int_distribution<Price>    priceDist(9950, 10050);
+    std::uniform_int_distribution<Quantity> qtyDist(1, 20);
+    std::bernoulli_distribution             buyDist(0.5);
+    std::bernoulli_distribution             marketDist(0.25);
+    for (OrderId id = 1; id <= 400; ++id) {
+        const Side side = buyDist(rng) ? Side::Buy : Side::Sell;
+        const Quantity qty = qtyDist(rng);
+        if (marketDist(rng)) {
+            sequence.push_back(makeMarketOrder(id, qty, side));
+        } else {
+            sequence.push_back(makeOrder(id, priceDist(rng), qty, side));
+        }
+    }
+
+    OrderBook a;
+    OrderBook b;
+    std::size_t marketTrades = 0;
+    for (const Order& o : sequence) {
+        const OrderResult ra = a.submitOrder(o);
+        const OrderResult rb = b.submitOrder(o);
+        ASSERT_EQ(ra.orderAccepted, rb.orderAccepted) << "order " << o.id;
+        std::vector<ExpectedTrade> expected;
+        for (const Trade& t : ra.trades) {
+            expected.push_back({t.makerOrderId, t.takerOrderId, t.price, t.quantity, t.takerSide});
+            EXPECT_GT(t.price, 0) << "trade printed at a non-positive price";
+        }
+        expectTrades(rb.trades, expected);
+        if (o.orderType == OrderType::Market) {
+            marketTrades += ra.trades.size();
+        }
+    }
+    EXPECT_GT(marketTrades, 0u) << "no market order ever traded; test is not exercising them";
     EXPECT_EQ(a.bestBid(), b.bestBid());
     EXPECT_EQ(a.bestAsk(), b.bestAsk());
 }
