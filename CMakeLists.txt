@@ -31,6 +31,7 @@ include(Sanitizers)
 # ---------------------------------------------------------------------------
 add_library(mmsim_lob
   src/order_book.cpp
+  src/replay_engine.cpp
 )
 target_include_directories(mmsim_lob PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 mmsim_set_warnings(mmsim_lob)

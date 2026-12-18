@@ -63,10 +63,11 @@ std::optional<double> OrderBook::midprice() const {
 }
 
 // Cancel an order with the orderID. Returns true if successful, false if order does not exist
-bool OrderBook::cancelOrder(OrderId id) {
+OrderResult OrderBook::cancelOrder(OrderId id) {
+    OrderResult result;
     std::unordered_map<OrderId, std::list<Order>::iterator>::iterator orderIndexLocation = OrderIndex.find(id);  // Locate our order in the order index.
 
-    if (orderIndexLocation == OrderIndex.end()) { return false; }  // Return false if our order does not exist
+    if (orderIndexLocation == OrderIndex.end()) { return result; }  // Return false if our order does not exist
     
     // Now, retrieve the stored linked list iterator and erase the order
     std::list<Order>::iterator order = orderIndexLocation->second;
@@ -84,7 +85,8 @@ bool OrderBook::cancelOrder(OrderId id) {
         else                   { Asks.erase(price); }
     }
 
-    return true;
+    result.orderAccepted = true;
+    return result;
 }
 
 bool OrderBook::canMatch(const Order &order) const {

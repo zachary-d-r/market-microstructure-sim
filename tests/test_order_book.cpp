@@ -711,14 +711,14 @@ protected:
 // 1. A resting buy can be cancelled, and its ID leaves the index.
 TEST_F(CancelOrderTest, CancelsExistingBuyOrder) {
     ASSERT_TRUE(add(1, 9900, kQty, Side::Buy));
-    EXPECT_TRUE(book.cancelOrder(1));
+    EXPECT_TRUE(book.cancelOrder(1).orderAccepted);
     EXPECT_FALSE(idIsActive(1));
 }
 
 // 2. A resting sell can be cancelled, and its ID leaves the index.
 TEST_F(CancelOrderTest, CancelsExistingSellOrder) {
     ASSERT_TRUE(add(1, 10100, kQty, Side::Sell));
-    EXPECT_TRUE(book.cancelOrder(1));
+    EXPECT_TRUE(book.cancelOrder(1).orderAccepted);
     EXPECT_FALSE(idIsActive(1));
 }
 
@@ -726,9 +726,9 @@ TEST_F(CancelOrderTest, CancelsExistingSellOrder) {
 TEST_F(CancelOrderTest, RejectsNonexistentId) {
     ASSERT_TRUE(add(1, 9900, kQty, Side::Buy));
     ASSERT_TRUE(add(2, 10100, kQty, Side::Sell));
-    EXPECT_FALSE(book.cancelOrder(3));
-    EXPECT_FALSE(book.cancelOrder(0));
-    EXPECT_FALSE(book.cancelOrder(std::numeric_limits<OrderId>::max()));
+    EXPECT_FALSE(book.cancelOrder(3).orderAccepted);
+    EXPECT_FALSE(book.cancelOrder(0).orderAccepted);
+    EXPECT_FALSE(book.cancelOrder(std::numeric_limits<OrderId>::max()).orderAccepted);
     EXPECT_TRUE(idIsActive(1));
     EXPECT_TRUE(idIsActive(2));
 }
@@ -736,7 +736,7 @@ TEST_F(CancelOrderTest, RejectsNonexistentId) {
 // 4. Cancelling on an empty book must return false and must not create
 // anything (no phantom levels).
 TEST_F(CancelOrderTest, RejectsCancelOnEmptyBook) {
-    EXPECT_FALSE(book.cancelOrder(1));
+    EXPECT_FALSE(book.cancelOrder(1).orderAccepted);
     expectEmptyBook();
 }
 
@@ -745,10 +745,22 @@ TEST_F(CancelOrderTest, RejectsCancelOnEmptyBook) {
 TEST_F(CancelOrderTest, SecondCancelOfSameIdFails) {
     ASSERT_TRUE(add(1, 9900, kQty, Side::Buy));
     ASSERT_TRUE(add(2, 9900, kQty, Side::Buy));
-    EXPECT_TRUE(book.cancelOrder(1));
-    EXPECT_FALSE(book.cancelOrder(1));
+    EXPECT_TRUE(book.cancelOrder(1).orderAccepted);
+    EXPECT_FALSE(book.cancelOrder(1).orderAccepted);
     EXPECT_TRUE(idIsActive(2));
     EXPECT_EQ(book.bestBid(), std::optional<Price>{9900});
+}
+
+// cancelOrder() returns an OrderResult: accepted flag plus a trade list
+// that must always be empty (a cancel never trades).
+TEST_F(CancelOrderTest, CancelResultHasNoTrades) {
+    ASSERT_TRUE(add(1, 9900, kQty, Side::Buy));
+    const OrderResult ok = book.cancelOrder(1);
+    EXPECT_TRUE(ok.orderAccepted);
+    EXPECT_TRUE(ok.trades.empty());
+    const OrderResult missing = book.cancelOrder(1);
+    EXPECT_FALSE(missing.orderAccepted);
+    EXPECT_TRUE(missing.trades.empty());
 }
 
 // --- Position within a level --------------------------- [cases 6-9] ---
@@ -759,30 +771,30 @@ TEST_F(CancelOrderTest, CancelsFirstOrderInLevel) {
     ASSERT_TRUE(add(1, 9900, kQty, Side::Buy));
     ASSERT_TRUE(add(2, 9900, kQty, Side::Buy));
     ASSERT_TRUE(add(3, 9900, kQty, Side::Buy));
-    EXPECT_TRUE(book.cancelOrder(1));
+    EXPECT_TRUE(book.cancelOrder(1).orderAccepted);
     EXPECT_EQ(book.bestBid(), std::optional<Price>{9900});
-    EXPECT_TRUE(book.cancelOrder(2));
-    EXPECT_TRUE(book.cancelOrder(3));
+    EXPECT_TRUE(book.cancelOrder(2).orderAccepted);
+    EXPECT_TRUE(book.cancelOrder(3).orderAccepted);
 }
 
 TEST_F(CancelOrderTest, CancelsMiddleOrderInLevel) {
     ASSERT_TRUE(add(1, 10100, kQty, Side::Sell));
     ASSERT_TRUE(add(2, 10100, kQty, Side::Sell));
     ASSERT_TRUE(add(3, 10100, kQty, Side::Sell));
-    EXPECT_TRUE(book.cancelOrder(2));
+    EXPECT_TRUE(book.cancelOrder(2).orderAccepted);
     EXPECT_EQ(book.bestAsk(), std::optional<Price>{10100});
-    EXPECT_TRUE(book.cancelOrder(1));
-    EXPECT_TRUE(book.cancelOrder(3));
+    EXPECT_TRUE(book.cancelOrder(1).orderAccepted);
+    EXPECT_TRUE(book.cancelOrder(3).orderAccepted);
 }
 
 TEST_F(CancelOrderTest, CancelsLastOrderInLevel) {
     ASSERT_TRUE(add(1, 9900, kQty, Side::Buy));
     ASSERT_TRUE(add(2, 9900, kQty, Side::Buy));
     ASSERT_TRUE(add(3, 9900, kQty, Side::Buy));
-    EXPECT_TRUE(book.cancelOrder(3));
+    EXPECT_TRUE(book.cancelOrder(3).orderAccepted);
     EXPECT_EQ(book.bestBid(), std::optional<Price>{9900});
-    EXPECT_TRUE(book.cancelOrder(1));
-    EXPECT_TRUE(book.cancelOrder(2));
+    EXPECT_TRUE(book.cancelOrder(1).orderAccepted);
+    EXPECT_TRUE(book.cancelOrder(2).orderAccepted);
 }
 
 // 9. Cancelling one order must not remove its neighbours at the same price.
@@ -791,12 +803,12 @@ TEST_F(CancelOrderTest, OtherOrdersAtSamePriceSurvive) {
     ASSERT_TRUE(add(1, 9900, kQty, Side::Buy));
     ASSERT_TRUE(add(2, 9900, kQty, Side::Buy));
     ASSERT_TRUE(add(3, 9900, kQty, Side::Buy));
-    ASSERT_TRUE(book.cancelOrder(2));
+    ASSERT_TRUE(book.cancelOrder(2).orderAccepted);
     EXPECT_TRUE(idIsActive(1));
     EXPECT_TRUE(idIsActive(3));
-    ASSERT_TRUE(book.cancelOrder(1));
+    ASSERT_TRUE(book.cancelOrder(1).orderAccepted);
     EXPECT_EQ(book.bestBid(), std::optional<Price>{9900});  // order 3 still there
-    ASSERT_TRUE(book.cancelOrder(3));
+    ASSERT_TRUE(book.cancelOrder(3).orderAccepted);
     EXPECT_EQ(book.bestBid(), std::nullopt);
 }
 
@@ -809,22 +821,22 @@ TEST_F(CancelOrderTest, EmptyLevelIsRemoved) {
     ASSERT_TRUE(add(1, 9900, kQty, Side::Buy));
     ASSERT_TRUE(add(2, 9800, kQty, Side::Buy));   // only order at 9800
     ASSERT_TRUE(add(3, 9700, kQty, Side::Buy));
-    ASSERT_TRUE(book.cancelOrder(2));
-    ASSERT_TRUE(book.cancelOrder(1));
+    ASSERT_TRUE(book.cancelOrder(2).orderAccepted);
+    ASSERT_TRUE(book.cancelOrder(1).orderAccepted);
     EXPECT_EQ(book.bestBid(), std::optional<Price>{9700});
 
     ASSERT_TRUE(add(4, 10100, kQty, Side::Sell));
     ASSERT_TRUE(add(5, 10200, kQty, Side::Sell)); // only order at 10200
     ASSERT_TRUE(add(6, 10300, kQty, Side::Sell));
-    ASSERT_TRUE(book.cancelOrder(5));
-    ASSERT_TRUE(book.cancelOrder(4));
+    ASSERT_TRUE(book.cancelOrder(5).orderAccepted);
+    ASSERT_TRUE(book.cancelOrder(4).orderAccepted);
     EXPECT_EQ(book.bestAsk(), std::optional<Price>{10300});
 }
 
 // Same idea when the only order is at the best level.
 TEST_F(CancelOrderTest, CancellingOnlyOrderAtBestRemovesLevel) {
     ASSERT_TRUE(add(1, 9900, kQty, Side::Buy));
-    ASSERT_TRUE(book.cancelOrder(1));
+    ASSERT_TRUE(book.cancelOrder(1).orderAccepted);
     EXPECT_EQ(book.bestBid(), std::nullopt);
 }
 
@@ -835,11 +847,11 @@ TEST_F(CancelOrderTest, BestBidFallsToNextHighestLevel) {
     ASSERT_TRUE(add(2, 9900, kQty, Side::Buy));
     ASSERT_TRUE(add(3, 9700, kQty, Side::Buy));
     ASSERT_TRUE(add(4, 9900, kQty, Side::Buy));
-    ASSERT_TRUE(book.cancelOrder(2));
+    ASSERT_TRUE(book.cancelOrder(2).orderAccepted);
     EXPECT_EQ(book.bestBid(), std::optional<Price>{9900});  // order 4 remains
-    ASSERT_TRUE(book.cancelOrder(4));
+    ASSERT_TRUE(book.cancelOrder(4).orderAccepted);
     EXPECT_EQ(book.bestBid(), std::optional<Price>{9800});
-    ASSERT_TRUE(book.cancelOrder(1));
+    ASSERT_TRUE(book.cancelOrder(1).orderAccepted);
     EXPECT_EQ(book.bestBid(), std::optional<Price>{9700});
 }
 
@@ -849,11 +861,11 @@ TEST_F(CancelOrderTest, BestAskRisesToNextLowestLevel) {
     ASSERT_TRUE(add(2, 10100, kQty, Side::Sell));
     ASSERT_TRUE(add(3, 10300, kQty, Side::Sell));
     ASSERT_TRUE(add(4, 10100, kQty, Side::Sell));
-    ASSERT_TRUE(book.cancelOrder(2));
+    ASSERT_TRUE(book.cancelOrder(2).orderAccepted);
     EXPECT_EQ(book.bestAsk(), std::optional<Price>{10100});  // order 4 remains
-    ASSERT_TRUE(book.cancelOrder(4));
+    ASSERT_TRUE(book.cancelOrder(4).orderAccepted);
     EXPECT_EQ(book.bestAsk(), std::optional<Price>{10200});
-    ASSERT_TRUE(book.cancelOrder(1));
+    ASSERT_TRUE(book.cancelOrder(1).orderAccepted);
     EXPECT_EQ(book.bestAsk(), std::optional<Price>{10300});
 }
 
@@ -864,8 +876,8 @@ TEST_F(CancelOrderTest, CancellingNonBestLevelLeavesBestUnchanged) {
     ASSERT_TRUE(add(3, 10100, kQty, Side::Sell));
     ASSERT_TRUE(add(4, 10200, kQty, Side::Sell));
     const Observed before = observe();
-    ASSERT_TRUE(book.cancelOrder(2));
-    ASSERT_TRUE(book.cancelOrder(4));
+    ASSERT_TRUE(book.cancelOrder(2).orderAccepted);
+    ASSERT_TRUE(book.cancelOrder(4).orderAccepted);
     expectSameObservations(before);
 }
 
@@ -878,9 +890,9 @@ TEST_F(CancelOrderTest, CancellingAllBidsEmptiesBidSide) {
     ASSERT_TRUE(add(2, 9800, kQty, Side::Buy));
     ASSERT_TRUE(add(3, 9900, kQty, Side::Buy));
     ASSERT_TRUE(add(4, 10100, kQty, Side::Sell));
-    ASSERT_TRUE(book.cancelOrder(1));
-    ASSERT_TRUE(book.cancelOrder(2));
-    ASSERT_TRUE(book.cancelOrder(3));
+    ASSERT_TRUE(book.cancelOrder(1).orderAccepted);
+    ASSERT_TRUE(book.cancelOrder(2).orderAccepted);
+    ASSERT_TRUE(book.cancelOrder(3).orderAccepted);
     EXPECT_EQ(book.bestBid(), std::nullopt);
     EXPECT_EQ(book.spread(), std::nullopt);
     EXPECT_EQ(book.midprice(), std::nullopt);
@@ -891,8 +903,8 @@ TEST_F(CancelOrderTest, CancellingAllAsksEmptiesAskSide) {
     ASSERT_TRUE(add(1, 9900, kQty, Side::Buy));
     ASSERT_TRUE(add(2, 10100, kQty, Side::Sell));
     ASSERT_TRUE(add(3, 10200, kQty, Side::Sell));
-    ASSERT_TRUE(book.cancelOrder(3));
-    ASSERT_TRUE(book.cancelOrder(2));
+    ASSERT_TRUE(book.cancelOrder(3).orderAccepted);
+    ASSERT_TRUE(book.cancelOrder(2).orderAccepted);
     EXPECT_EQ(book.bestAsk(), std::nullopt);
     EXPECT_EQ(book.spread(), std::nullopt);
     EXPECT_EQ(book.midprice(), std::nullopt);
@@ -912,12 +924,12 @@ TEST_F(CancelOrderTest, CancellingEverythingGivesEmptyBook) {
     ASSERT_TRUE(add(6, 10100, kQty, Side::Sell));
     const std::vector<OrderId> cancelOrderSeq = {4, 1, 6, 3, 5, 2};  // mixed order on purpose
     for (OrderId id : cancelOrderSeq) {
-        ASSERT_TRUE(book.cancelOrder(id)) << "id " << id;
+        ASSERT_TRUE(book.cancelOrder(id).orderAccepted) << "id " << id;
     }
     expectEmptyBook();
     for (OrderId id : ids) {
         EXPECT_FALSE(idIsActive(id)) << "id " << id;
-        EXPECT_FALSE(book.cancelOrder(id)) << "id " << id;
+        EXPECT_FALSE(book.cancelOrder(id).orderAccepted) << "id " << id;
     }
     ASSERT_TRUE(add(7, 9950, kQty, Side::Buy));
     ASSERT_TRUE(add(8, 10050, kQty, Side::Sell));
@@ -931,11 +943,11 @@ TEST_F(CancelOrderTest, CancellingEverythingGivesEmptyBook) {
 // even) must be accepted, and must be cancellable in turn.
 TEST_F(CancelOrderTest, IdCanBeReusedAfterCancel) {
     ASSERT_TRUE(add(1, 9900, kQty, Side::Buy));
-    ASSERT_TRUE(book.cancelOrder(1));
+    ASSERT_TRUE(book.cancelOrder(1).orderAccepted);
     EXPECT_TRUE(add(1, 10100, kQty, Side::Sell));
     EXPECT_EQ(book.bestAsk(), std::optional<Price>{10100});
     EXPECT_EQ(book.bestBid(), std::nullopt);
-    EXPECT_TRUE(book.cancelOrder(1));
+    EXPECT_TRUE(book.cancelOrder(1).orderAccepted);
     EXPECT_EQ(book.bestAsk(), std::nullopt);
 }
 
@@ -946,7 +958,7 @@ TEST_F(CancelOrderTest, NonexistentCancelChangesNothing) {
     ASSERT_TRUE(add(2, 9800, kQty, Side::Buy));
     ASSERT_TRUE(add(3, 10100, kQty, Side::Sell));
     const Observed before = observe();
-    EXPECT_FALSE(book.cancelOrder(99));
+    EXPECT_FALSE(book.cancelOrder(99).orderAccepted);
     expectSameObservations(before);
     EXPECT_TRUE(idIsActive(1));
     EXPECT_TRUE(idIsActive(2));
@@ -961,12 +973,12 @@ TEST_F(CancelOrderTest, SpreadAndMidUpdateAfterBestLevelCancelled) {
     ASSERT_TRUE(add(4, 10300, kQty, Side::Sell));
     ASSERT_EQ(book.spread(), std::optional<Price>{200});
 
-    ASSERT_TRUE(book.cancelOrder(1));                     // bid 9900 -> 9800
+    ASSERT_TRUE(book.cancelOrder(1).orderAccepted);                     // bid 9900 -> 9800
     EXPECT_EQ(book.spread(), std::optional<Price>{300});
     ASSERT_TRUE(book.midprice().has_value());
     EXPECT_DOUBLE_EQ(book.midprice().value(), 9950.0);
 
-    ASSERT_TRUE(book.cancelOrder(3));                     // ask 10100 -> 10300
+    ASSERT_TRUE(book.cancelOrder(3).orderAccepted);                     // ask 10100 -> 10300
     EXPECT_EQ(book.spread(), std::optional<Price>{500});
     ASSERT_TRUE(book.midprice().has_value());
     EXPECT_DOUBLE_EQ(book.midprice().value(), 10050.0);
@@ -1006,7 +1018,7 @@ TEST_F(CancelOrderTest, InvariantsHoldAcrossManyCancels) {
     // whole best ask level (10100: ids 16,17,18) last-first; middle of 10300 (id 14).
     const std::vector<OrderId> cancelled = {5, 4, 6, 1, 12, 18, 16, 17, 14};
     for (OrderId c : cancelled) {
-        ASSERT_TRUE(book.cancelOrder(c)) << "id " << c;
+        ASSERT_TRUE(book.cancelOrder(c).orderAccepted) << "id " << c;
     }
 
     EXPECT_EQ(book.bestBid(), std::optional<Price>{9800});
@@ -1014,7 +1026,7 @@ TEST_F(CancelOrderTest, InvariantsHoldAcrossManyCancels) {
 
     for (OrderId c : cancelled) {
         EXPECT_FALSE(idIsActive(c)) << "cancelled id " << c << " still indexed";
-        EXPECT_FALSE(book.cancelOrder(c)) << "cancelled id " << c;
+        EXPECT_FALSE(book.cancelOrder(c).orderAccepted) << "cancelled id " << c;
     }
 
     // Every remaining order is still resting and cancels exactly once. Cancel
@@ -1023,7 +1035,7 @@ TEST_F(CancelOrderTest, InvariantsHoldAcrossManyCancels) {
     const std::vector<std::optional<Price>> bidAfter = {
         9800, 9700, 9700, 9600, 9600, 9600, std::nullopt};
     for (std::size_t i = 0; i < remainingBids.size(); ++i) {
-        ASSERT_TRUE(book.cancelOrder(remainingBids[i])) << "id " << remainingBids[i];
+        ASSERT_TRUE(book.cancelOrder(remainingBids[i]).orderAccepted) << "id " << remainingBids[i];
         EXPECT_EQ(book.bestBid(), bidAfter[i]) << "after cancelling id " << remainingBids[i];
     }
 
@@ -1031,7 +1043,7 @@ TEST_F(CancelOrderTest, InvariantsHoldAcrossManyCancels) {
     const std::vector<std::optional<Price>> askAfter = {
         10200, 10200, 10300, 10300, 10400, 10400, 10400, std::nullopt};
     for (std::size_t i = 0; i < remainingAsks.size(); ++i) {
-        ASSERT_TRUE(book.cancelOrder(remainingAsks[i])) << "id " << remainingAsks[i];
+        ASSERT_TRUE(book.cancelOrder(remainingAsks[i]).orderAccepted) << "id " << remainingAsks[i];
         EXPECT_EQ(book.bestAsk(), askAfter[i]) << "after cancelling id " << remainingAsks[i];
     }
 
@@ -1321,7 +1333,7 @@ TEST_F(SubmitOrderTest, FullyFilledRestingOrderLeavesIndex) {
     ASSERT_TRUE(add(1, 10100, 5, Side::Sell));
     ASSERT_TRUE(add(2, 10200, 5, Side::Sell));
     ASSERT_EQ(submit(3, 10100, 5, Side::Buy).trades.size(), 1u);
-    EXPECT_FALSE(book.cancelOrder(1));
+    EXPECT_FALSE(book.cancelOrder(1).orderAccepted);
     EXPECT_TRUE(add(1, 10300, 5, Side::Sell));
     EXPECT_TRUE(idIsActive(2));
 }
@@ -1332,7 +1344,7 @@ TEST_F(SubmitOrderTest, FullyFilledIncomingOrderDoesNotRest) {
     ASSERT_TRUE(add(1, 10100, 20, Side::Sell));
     ASSERT_EQ(submit(2, 10200, 5, Side::Buy).trades.size(), 1u);
     EXPECT_FALSE(idIsActive(2));
-    EXPECT_FALSE(book.cancelOrder(2));
+    EXPECT_FALSE(book.cancelOrder(2).orderAccepted);
     EXPECT_EQ(book.bestBid(), std::nullopt);
 }
 
@@ -1579,12 +1591,12 @@ TEST_F(SubmitOrderTest, RemainingOrdersCanBeCancelled) {
     submit(4, 10100, 7, Side::Buy);                 // fills 1, 2 of order 2
     submit(5, 9000, 4, Side::Buy);                  // rests
     submit(6, 10300, 20, Side::Buy);                // takes 2's rest + 3, rests 12
-    EXPECT_FALSE(book.cancelOrder(1));
-    EXPECT_FALSE(book.cancelOrder(2));
-    EXPECT_FALSE(book.cancelOrder(3));
-    EXPECT_FALSE(book.cancelOrder(4));
-    EXPECT_TRUE(book.cancelOrder(6));
-    EXPECT_TRUE(book.cancelOrder(5));
+    EXPECT_FALSE(book.cancelOrder(1).orderAccepted);
+    EXPECT_FALSE(book.cancelOrder(2).orderAccepted);
+    EXPECT_FALSE(book.cancelOrder(3).orderAccepted);
+    EXPECT_FALSE(book.cancelOrder(4).orderAccepted);
+    EXPECT_TRUE(book.cancelOrder(6).orderAccepted);
+    EXPECT_TRUE(book.cancelOrder(5).orderAccepted);
     EXPECT_EQ(book.bestBid(), std::nullopt);
     EXPECT_EQ(book.bestAsk(), std::nullopt);
 }
@@ -2021,7 +2033,7 @@ TEST_F(MarketOrderTest, LargerThanAllLiquidityDiscardsRemainder) {
     EXPECT_EQ(book.bestAsk(), std::nullopt);
     EXPECT_EQ(book.bestBid(), std::nullopt);
     EXPECT_FALSE(idIsActive(3));
-    EXPECT_FALSE(book.cancelOrder(3));
+    EXPECT_FALSE(book.cancelOrder(3).orderAccepted);
 }
 
 // Same for a market sell larger than all bids.
@@ -2128,7 +2140,7 @@ TEST_F(MarketOrderTest, FilledRestingOrdersLeaveIndex) {
     EXPECT_FALSE(idIsActive(1));
     EXPECT_FALSE(idIsActive(2));
     EXPECT_TRUE(idIsActive(3));
-    EXPECT_FALSE(book.cancelOrder(1));
+    EXPECT_FALSE(book.cancelOrder(1).orderAccepted);
 }
 
 // 30. After a market sweep that ends exactly on an order boundary, there is
@@ -2192,11 +2204,11 @@ TEST_F(MarketOrderTest, RemainingOrdersCanBeCancelled) {
     ASSERT_TRUE(add(2, 10100, 5, Side::Sell));
     ASSERT_TRUE(add(3, 9900, 5, Side::Buy));
     submitMarket(4, 7, Side::Buy);                 // fills 1, partially 2
-    EXPECT_FALSE(book.cancelOrder(1));
-    EXPECT_TRUE(book.cancelOrder(2));
-    EXPECT_TRUE(book.cancelOrder(3));
-    EXPECT_FALSE(book.cancelOrder(2));
-    EXPECT_FALSE(book.cancelOrder(4));
+    EXPECT_FALSE(book.cancelOrder(1).orderAccepted);
+    EXPECT_TRUE(book.cancelOrder(2).orderAccepted);
+    EXPECT_TRUE(book.cancelOrder(3).orderAccepted);
+    EXPECT_FALSE(book.cancelOrder(2).orderAccepted);
+    EXPECT_FALSE(book.cancelOrder(4).orderAccepted);
     EXPECT_EQ(book.bestBid(), std::nullopt);
     EXPECT_EQ(book.bestAsk(), std::nullopt);
 }
@@ -2242,7 +2254,7 @@ TEST_F(MarketOrderTest, InterleavedMarketLimitAndCancel) {
     expectTrades(submit(2, 10200, 5, Side::Sell).trades, {});
     expectTrades(submit(3, 9900, 5, Side::Buy).trades, {});
     expectTrades(submitMarket(4, 3, Side::Buy).trades, {{1, 4, 10100, 3, Side::Buy}});
-    ASSERT_TRUE(book.cancelOrder(1));              // cancel the partial remainder
+    ASSERT_TRUE(book.cancelOrder(1).orderAccepted);              // cancel the partial remainder
     EXPECT_EQ(book.bestAsk(), std::optional<Price>{10200});
     expectTrades(submit(5, 10200, 2, Side::Buy).trades, {{2, 5, 10200, 2, Side::Buy}});
     expectTrades(submitMarket(6, 4, Side::Sell).trades, {{3, 6, 9900, 4, Side::Sell}});
@@ -2251,7 +2263,7 @@ TEST_F(MarketOrderTest, InterleavedMarketLimitAndCancel) {
                  {{7, 8, 9950, 6, Side::Sell}, {3, 8, 9900, 1, Side::Sell}});
     EXPECT_EQ(book.bestBid(), std::nullopt);
     EXPECT_EQ(book.bestAsk(), std::optional<Price>{10200});
-    ASSERT_TRUE(book.cancelOrder(2));
+    ASSERT_TRUE(book.cancelOrder(2).orderAccepted);
     EXPECT_EQ(book.bestAsk(), std::nullopt);
 }
 
@@ -2396,7 +2408,7 @@ TEST_F(ModifyOrderTest, RejectsZeroAndNegativeQuantity) {
 // 5. A cancelled order cannot be modified back to life.
 TEST_F(ModifyOrderTest, RejectsCancelledOrder) {
     ASSERT_TRUE(add(1, 9900, 5, Side::Buy));
-    ASSERT_TRUE(book.cancelOrder(1));
+    ASSERT_TRUE(book.cancelOrder(1).orderAccepted);
     const OrderResult r = modify(1, 9900, 5);
     EXPECT_FALSE(r.orderAccepted);
     EXPECT_TRUE(r.trades.empty());
@@ -2618,7 +2630,7 @@ TEST_F(ModifyOrderTest, FullyFilledModifiedOrderLeavesBook) {
     ASSERT_TRUE(add(2, 10100, 9, Side::Sell));
     ASSERT_EQ(modify(1, 10100, 5).trades.size(), 1u);
     EXPECT_FALSE(idIsActive(1));
-    EXPECT_FALSE(book.cancelOrder(1));
+    EXPECT_FALSE(book.cancelOrder(1).orderAccepted);
     EXPECT_EQ(book.bestBid(), std::nullopt);
     expectTrades(drainAsks(), {{2, kDrainBuyId, 10100, 4, Side::Buy}});
 }
@@ -2675,8 +2687,8 @@ TEST_F(ModifyOrderTest, NoDuplicateActiveIds) {
     ASSERT_TRUE(modify(1, 9800, 9).orderAccepted);
     EXPECT_FALSE(add(1, 9700, 5, Side::Buy));
     EXPECT_FALSE(submit(1, 9700, 5, Side::Buy).orderAccepted);
-    EXPECT_TRUE(book.cancelOrder(1));
-    EXPECT_FALSE(book.cancelOrder(1));
+    EXPECT_TRUE(book.cancelOrder(1).orderAccepted);
+    EXPECT_FALSE(book.cancelOrder(1).orderAccepted);
     EXPECT_EQ(book.bestBid(), std::nullopt);              // no leftover copy at 9900
 }
 
@@ -2721,9 +2733,9 @@ TEST_F(ModifyOrderTest, ModifiedOrdersCanBeCancelled) {
     ASSERT_TRUE(add(2, 9800, 5, Side::Buy));
     ASSERT_TRUE(modify(1, 9900, 2).orderAccepted);   // in place
     ASSERT_TRUE(modify(2, 9850, 8).orderAccepted);   // re-queued
-    EXPECT_TRUE(book.cancelOrder(1));
+    EXPECT_TRUE(book.cancelOrder(1).orderAccepted);
     EXPECT_EQ(book.bestBid(), std::optional<Price>{9850});
-    EXPECT_TRUE(book.cancelOrder(2));
+    EXPECT_TRUE(book.cancelOrder(2).orderAccepted);
     EXPECT_EQ(book.bestBid(), std::nullopt);
 }
 
@@ -2780,9 +2792,7 @@ TEST(ModifyOrderDeterminism, IdenticalSequencesGiveIdenticalTrades) {
             if (action < 8) {
                 return book.modifyOrder(target, price, qty);
             }
-            OrderResult r;
-            r.orderAccepted = book.cancelOrder(target);
-            return r;
+            return book.cancelOrder(target);
         }
     };
 

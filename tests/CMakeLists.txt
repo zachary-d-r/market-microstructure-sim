@@ -11,3 +11,4 @@ endfunction()
 
 # Part 1
 mmsim_add_test(test_order_book test_order_book.cpp LIBS mmsim_lob)
+mmsim_add_test(test_replay_engine test_replay_engine.cpp LIBS mmsim_lob)
