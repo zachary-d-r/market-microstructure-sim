@@ -1,5 +1,5 @@
 // Unit tests for OrderBook::validateOrder(), addRestingOrder(), cancelOrder(),
-// submitOrder() (limit and market), bestBid(), bestAsk(), spread() and midprice().
+// modifyOrder(), submitOrder() (limit and market), bestBid(), bestAsk(), spread() and midprice().
 //
 // Scope: input validation and low-level resting-order insertion only.
 // Matching, cancel, modify and execute are not implemented yet and are not
@@ -2308,6 +2308,499 @@ TEST(MarketOrderDeterminism, IdenticalSequencesGiveIdenticalTrades) {
         }
     }
     EXPECT_GT(marketTrades, 0u) << "no market order ever traded; test is not exercising them";
+    EXPECT_EQ(a.bestBid(), b.bestBid());
+    EXPECT_EQ(a.bestAsk(), b.bestAsk());
+}
+
+// ===========================================================================
+// modifyOrder()
+//
+// modifyOrder(id, newPrice, newQuantity) changes a resting order.
+// - Same price and newQuantity <= current remaining quantity: updated in
+//   place, keeps its queue position.
+// - Anything else (higher quantity, or a different price): loses priority.
+//   The order is re-submitted, so it can match, and any remainder rests at
+//   the BACK of its (new) price level.
+// newQuantity is the new REMAINING quantity, not a new original size.
+//
+// Queue position is checked through real executions: drainAsks() /
+// drainBids() sweep a side and the maker IDs come back in priority order.
+// ===========================================================================
+
+namespace {
+
+class ModifyOrderTest : public SubmitOrderTest {
+protected:
+    OrderResult modify(OrderId id, Price price, Quantity qty) {
+        return book.modifyOrder(id, price, qty);
+    }
+
+    // Three asks at 10100, 5 each, ids 1, 2, 3 in that time order.
+    void threeAsksAt10100() {
+        ASSERT_TRUE(add(1, 10100, 5, Side::Sell));
+        ASSERT_TRUE(add(2, 10100, 5, Side::Sell));
+        ASSERT_TRUE(add(3, 10100, 5, Side::Sell));
+    }
+};
+
+}  // namespace
+
+// --- Validation -------------------------------------------- [cases 1-8] ---
+
+// 1. Unknown ID: rejected, no trades, existing order untouched.
+TEST_F(ModifyOrderTest, RejectsNonexistentOrder) {
+    ASSERT_TRUE(add(1, 10100, 5, Side::Sell));
+    const OrderResult r = modify(99, 10100, 3);
+    EXPECT_FALSE(r.orderAccepted);
+    EXPECT_TRUE(r.trades.empty());
+    EXPECT_FALSE(idIsActive(99));
+    expectTrades(drainAsks(), {{1, kDrainBuyId, 10100, 5, Side::Buy}});
+}
+
+// 2. Empty book: rejected, and nothing gets created.
+TEST_F(ModifyOrderTest, RejectsInEmptyBook) {
+    const OrderResult r = modify(1, 10000, 5);
+    EXPECT_FALSE(r.orderAccepted);
+    EXPECT_TRUE(r.trades.empty());
+    EXPECT_EQ(book.bestBid(), std::nullopt);
+    EXPECT_EQ(book.bestAsk(), std::nullopt);
+    EXPECT_FALSE(idIsActive(1));
+}
+
+// 3. New price must be positive.
+TEST_F(ModifyOrderTest, RejectsZeroAndNegativePrice) {
+    ASSERT_TRUE(add(1, 9900, 5, Side::Buy));
+    for (Price p : std::vector<Price>{0, -1, std::numeric_limits<Price>::min()}) {
+        SCOPED_TRACE(::testing::Message() << "price " << p);
+        const OrderResult r = modify(1, p, 5);
+        EXPECT_FALSE(r.orderAccepted);
+        EXPECT_TRUE(r.trades.empty());
+    }
+    EXPECT_EQ(book.bestBid(), std::optional<Price>{9900});
+    expectTrades(drainBids(), {{1, kDrainSellId, 9900, 5, Side::Sell}});
+}
+
+// 4. New quantity must be positive. Zero is NOT a cancel.
+TEST_F(ModifyOrderTest, RejectsZeroAndNegativeQuantity) {
+    ASSERT_TRUE(add(1, 9900, 5, Side::Buy));
+    for (Quantity q : std::vector<Quantity>{0, -1, std::numeric_limits<Quantity>::min()}) {
+        SCOPED_TRACE(::testing::Message() << "quantity " << q);
+        const OrderResult r = modify(1, 9900, q);
+        EXPECT_FALSE(r.orderAccepted);
+        EXPECT_TRUE(r.trades.empty());
+    }
+    EXPECT_TRUE(idIsActive(1));
+    expectTrades(drainBids(), {{1, kDrainSellId, 9900, 5, Side::Sell}});
+}
+
+// 5. A cancelled order cannot be modified back to life.
+TEST_F(ModifyOrderTest, RejectsCancelledOrder) {
+    ASSERT_TRUE(add(1, 9900, 5, Side::Buy));
+    ASSERT_TRUE(book.cancelOrder(1));
+    const OrderResult r = modify(1, 9900, 5);
+    EXPECT_FALSE(r.orderAccepted);
+    EXPECT_TRUE(r.trades.empty());
+    EXPECT_EQ(book.bestBid(), std::nullopt);
+    EXPECT_FALSE(idIsActive(1));
+}
+
+// 6. A fully executed order cannot be modified back to life.
+TEST_F(ModifyOrderTest, RejectsFullyExecutedOrder) {
+    ASSERT_TRUE(add(1, 10100, 5, Side::Sell));
+    ASSERT_EQ(submit(2, 10100, 5, Side::Buy).trades.size(), 1u);
+    const OrderResult r = modify(1, 10100, 5);
+    EXPECT_FALSE(r.orderAccepted);
+    EXPECT_TRUE(r.trades.empty());
+    EXPECT_EQ(book.bestAsk(), std::nullopt);
+    EXPECT_FALSE(idIsActive(1));
+}
+
+// 7. Rejected modifications leave quantity, price and queue position alone,
+// for an order at the front and in the middle of the queue.
+TEST_F(ModifyOrderTest, RejectedModificationKeepsOrderAndPriority) {
+    threeAsksAt10100();
+    EXPECT_FALSE(modify(1, 0, 5).orderAccepted);
+    EXPECT_FALSE(modify(1, 10100, 0).orderAccepted);
+    EXPECT_FALSE(modify(2, -10200, 9).orderAccepted);
+    EXPECT_FALSE(modify(2, 10200, -9).orderAccepted);
+    EXPECT_EQ(book.bestAsk(), std::optional<Price>{10100});
+    expectTrades(drainAsks(), {{1, kDrainBuyId, 10100, 5, Side::Buy},
+                               {2, kDrainBuyId, 10100, 5, Side::Buy},
+                               {3, kDrainBuyId, 10100, 5, Side::Buy}});
+}
+
+// 8. A rejected modification must not trade, even if its new price would
+// cross the spread.
+TEST_F(ModifyOrderTest, RejectedModificationGeneratesNoTrades) {
+    ASSERT_TRUE(add(1, 9900, 5, Side::Buy));
+    ASSERT_TRUE(add(2, 10100, 5, Side::Sell));
+    const OrderResult r = modify(1, 10100, 0);     // crossing price, bad qty
+    EXPECT_FALSE(r.orderAccepted);
+    EXPECT_TRUE(r.trades.empty());
+    EXPECT_EQ(book.bestBid(), std::optional<Price>{9900});
+    EXPECT_EQ(book.bestAsk(), std::optional<Price>{10100});
+}
+
+// --- Queue priority --------------------------------------- [cases 9-16] ---
+
+// 9. Smaller size, same price: keeps its place at the front.
+TEST_F(ModifyOrderTest, DecreaseQuantityKeepsPriority) {
+    threeAsksAt10100();
+    const OrderResult r = modify(1, 10100, 3);
+    EXPECT_TRUE(r.orderAccepted);
+    EXPECT_TRUE(r.trades.empty());
+    expectTrades(drainAsks(), {{1, kDrainBuyId, 10100, 3, Side::Buy},
+                               {2, kDrainBuyId, 10100, 5, Side::Buy},
+                               {3, kDrainBuyId, 10100, 5, Side::Buy}});
+}
+
+// Same on the bid side, for the middle order.
+TEST_F(ModifyOrderTest, DecreaseQuantityKeepsPriorityForBid) {
+    ASSERT_TRUE(add(1, 9900, 5, Side::Buy));
+    ASSERT_TRUE(add(2, 9900, 5, Side::Buy));
+    ASSERT_TRUE(add(3, 9900, 5, Side::Buy));
+    EXPECT_TRUE(modify(2, 9900, 1).orderAccepted);
+    expectTrades(drainBids(), {{1, kDrainSellId, 9900, 5, Side::Sell},
+                               {2, kDrainSellId, 9900, 1, Side::Sell},
+                               {3, kDrainSellId, 9900, 5, Side::Sell}});
+}
+
+// 10. No change at all: accepted and keeps its place.
+TEST_F(ModifyOrderTest, UnchangedPriceAndQuantityKeepsPriority) {
+    threeAsksAt10100();
+    const OrderResult r = modify(1, 10100, 5);
+    EXPECT_TRUE(r.orderAccepted);
+    EXPECT_TRUE(r.trades.empty());
+    expectTrades(drainAsks(), {{1, kDrainBuyId, 10100, 5, Side::Buy},
+                               {2, kDrainBuyId, 10100, 5, Side::Buy},
+                               {3, kDrainBuyId, 10100, 5, Side::Buy}});
+}
+
+// 11. Larger size, same price: moves to the back of the same level.
+TEST_F(ModifyOrderTest, IncreaseQuantityLosesPriority) {
+    threeAsksAt10100();
+    const OrderResult r = modify(1, 10100, 8);
+    EXPECT_TRUE(r.orderAccepted);
+    EXPECT_TRUE(r.trades.empty());
+    expectTrades(drainAsks(), {{2, kDrainBuyId, 10100, 5, Side::Buy},
+                               {3, kDrainBuyId, 10100, 5, Side::Buy},
+                               {1, kDrainBuyId, 10100, 8, Side::Buy}});
+}
+
+// 12. New price: goes to the back of the destination level, and the old
+// (now empty) level disappears.
+TEST_F(ModifyOrderTest, PriceChangeGoesToBackOfDestinationLevel) {
+    ASSERT_TRUE(add(1, 10100, 5, Side::Sell));
+    ASSERT_TRUE(add(2, 10200, 5, Side::Sell));
+    ASSERT_TRUE(add(3, 10200, 5, Side::Sell));
+    const OrderResult r = modify(1, 10200, 5);
+    EXPECT_TRUE(r.orderAccepted);
+    EXPECT_TRUE(r.trades.empty());
+    EXPECT_EQ(book.bestAsk(), std::optional<Price>{10200});
+    expectTrades(drainAsks(), {{2, kDrainBuyId, 10200, 5, Side::Buy},
+                               {3, kDrainBuyId, 10200, 5, Side::Buy},
+                               {1, kDrainBuyId, 10200, 5, Side::Buy}});
+}
+
+// 13. Smaller size AND a new price still loses priority: the price change
+// wins over the size decrease.
+TEST_F(ModifyOrderTest, DecreaseWithPriceChangeLosesPriority) {
+    ASSERT_TRUE(add(1, 9900, 5, Side::Buy));
+    ASSERT_TRUE(add(2, 9800, 5, Side::Buy));
+    ASSERT_TRUE(add(3, 9800, 5, Side::Buy));
+    EXPECT_TRUE(modify(1, 9800, 2).orderAccepted);
+    expectTrades(drainBids(), {{2, kDrainSellId, 9800, 5, Side::Sell},
+                               {3, kDrainSellId, 9800, 5, Side::Sell},
+                               {1, kDrainSellId, 9800, 2, Side::Sell}});
+}
+
+// 14. Larger size AND a new price loses priority.
+TEST_F(ModifyOrderTest, IncreaseWithPriceChangeLosesPriority) {
+    ASSERT_TRUE(add(1, 9900, 5, Side::Buy));
+    ASSERT_TRUE(add(2, 9800, 5, Side::Buy));
+    EXPECT_TRUE(modify(1, 9800, 9).orderAccepted);
+    expectTrades(drainBids(), {{2, kDrainSellId, 9800, 5, Side::Sell},
+                               {1, kDrainSellId, 9800, 9, Side::Sell}});
+}
+
+// 15. Moving away and back does not restore the old place in the queue.
+TEST_F(ModifyOrderTest, PriceAwayAndBackDoesNotRestorePriority) {
+    threeAsksAt10100();
+    EXPECT_TRUE(modify(1, 10200, 5).orderAccepted);
+    EXPECT_TRUE(modify(1, 10100, 5).orderAccepted);
+    expectTrades(drainAsks(), {{2, kDrainBuyId, 10100, 5, Side::Buy},
+                               {3, kDrainBuyId, 10100, 5, Side::Buy},
+                               {1, kDrainBuyId, 10100, 5, Side::Buy}});
+}
+
+// 16. After a partial fill (10 -> 6 remaining), reducing the remaining
+// quantity keeps the order at the front.
+TEST_F(ModifyOrderTest, DecreaseAfterPartialFillKeepsPriority) {
+    ASSERT_TRUE(add(1, 10100, 10, Side::Sell));
+    ASSERT_TRUE(add(2, 10100, 10, Side::Sell));
+    expectTrades(submit(3, 10100, 4, Side::Buy).trades, {{1, 3, 10100, 4, Side::Buy}});
+    EXPECT_TRUE(modify(1, 10100, 3).orderAccepted);
+    expectTrades(drainAsks(), {{1, kDrainBuyId, 10100, 3, Side::Buy},
+                               {2, kDrainBuyId, 10100, 10, Side::Buy}});
+}
+
+// 16b. After a partial fill, asking for MORE than what remains (6 -> 8) is
+// an increase and loses priority, even though 8 < the original 10.
+TEST_F(ModifyOrderTest, IncreaseAboveRemainingAfterPartialFillLosesPriority) {
+    ASSERT_TRUE(add(1, 10100, 10, Side::Sell));
+    ASSERT_TRUE(add(2, 10100, 10, Side::Sell));
+    ASSERT_EQ(submit(3, 10100, 4, Side::Buy).trades.size(), 1u);
+    EXPECT_TRUE(modify(1, 10100, 8).orderAccepted);
+    expectTrades(drainAsks(), {{2, kDrainBuyId, 10100, 10, Side::Buy},
+                               {1, kDrainBuyId, 10100, 8, Side::Buy}});
+}
+
+// --- Matching -------------------------------------------- [cases 17-24] ---
+
+// 17. Raising a bid through the best ask executes.
+TEST_F(ModifyOrderTest, BuyModifiedToCrossExecutes) {
+    ASSERT_TRUE(add(1, 9900, 5, Side::Buy));
+    ASSERT_TRUE(add(2, 10100, 5, Side::Sell));
+    const OrderResult r = modify(1, 10100, 5);
+    EXPECT_TRUE(r.orderAccepted);
+    expectTrades(r.trades, {{2, 1, 10100, 5, Side::Buy}});
+    EXPECT_EQ(book.bestBid(), std::nullopt);
+    EXPECT_EQ(book.bestAsk(), std::nullopt);
+}
+
+// 18. Lowering an ask through the best bid executes.
+TEST_F(ModifyOrderTest, SellModifiedToCrossExecutes) {
+    ASSERT_TRUE(add(1, 9900, 5, Side::Buy));
+    ASSERT_TRUE(add(2, 10100, 5, Side::Sell));
+    const OrderResult r = modify(2, 9900, 5);
+    EXPECT_TRUE(r.orderAccepted);
+    expectTrades(r.trades, {{1, 2, 9900, 5, Side::Sell}});
+    EXPECT_EQ(book.bestBid(), std::nullopt);
+    EXPECT_EQ(book.bestAsk(), std::nullopt);
+}
+
+// 19. The modified (aggressive) order trades at the resting price.
+TEST_F(ModifyOrderTest, ExecutesAtRestingPrice) {
+    ASSERT_TRUE(add(1, 9900, 5, Side::Buy));
+    ASSERT_TRUE(add(2, 10100, 5, Side::Sell));
+    expectTrades(modify(1, 10500, 5).trades, {{2, 1, 10100, 5, Side::Buy}});
+}
+
+// 20. A modified order can sweep several orders and levels, in priority order.
+TEST_F(ModifyOrderTest, ExecutesAcrossOrdersAndLevels) {
+    ASSERT_TRUE(add(1, 9900, 5, Side::Buy));
+    ASSERT_TRUE(add(2, 10100, 3, Side::Sell));
+    ASSERT_TRUE(add(3, 10100, 2, Side::Sell));
+    ASSERT_TRUE(add(4, 10200, 4, Side::Sell));
+    ASSERT_TRUE(add(5, 10300, 4, Side::Sell));
+    expectTrades(modify(1, 10200, 9).trades,
+                 {{2, 1, 10100, 3, Side::Buy},
+                  {3, 1, 10100, 2, Side::Buy},
+                  {4, 1, 10200, 4, Side::Buy}});
+    EXPECT_EQ(book.bestAsk(), std::optional<Price>{10300});
+    EXPECT_FALSE(idIsActive(1));
+}
+
+// 21. Partly filled after modify: the rest rests at the new limit price.
+TEST_F(ModifyOrderTest, PartialFillRestsRemainderAtNewPrice) {
+    ASSERT_TRUE(add(1, 9900, 5, Side::Buy));
+    ASSERT_TRUE(add(2, 10100, 3, Side::Sell));
+    expectTrades(modify(1, 10150, 8).trades, {{2, 1, 10100, 3, Side::Buy}});
+    EXPECT_TRUE(idIsActive(1));
+    EXPECT_EQ(book.bestBid(), std::optional<Price>{10150});
+    EXPECT_EQ(book.bestAsk(), std::nullopt);
+    expectTrades(drainBids(), {{1, kDrainSellId, 10150, 5, Side::Sell}});
+}
+
+// 22. Fully filled after modify: gone from the book and the index.
+TEST_F(ModifyOrderTest, FullyFilledModifiedOrderLeavesBook) {
+    ASSERT_TRUE(add(1, 9900, 5, Side::Buy));
+    ASSERT_TRUE(add(2, 10100, 9, Side::Sell));
+    ASSERT_EQ(modify(1, 10100, 5).trades.size(), 1u);
+    EXPECT_FALSE(idIsActive(1));
+    EXPECT_FALSE(book.cancelOrder(1));
+    EXPECT_EQ(book.bestBid(), std::nullopt);
+    expectTrades(drainAsks(), {{2, kDrainBuyId, 10100, 4, Side::Buy}});
+}
+
+// 23. Trade fields when the modified order is the taker on the sell side:
+// taker ID is the modified order's ID; taker side is Sell.
+TEST_F(ModifyOrderTest, TradeFieldsForModifiedSellTaker) {
+    ASSERT_TRUE(add(41, 9950, 2, Side::Buy));
+    ASSERT_TRUE(add(42, 9900, 6, Side::Buy));
+    ASSERT_TRUE(add(77, 10100, 5, Side::Sell));
+    const OrderResult r = modify(77, 9900, 5);
+    ASSERT_EQ(r.trades.size(), 2u);
+    EXPECT_EQ(r.trades[0].makerOrderId, 41u);
+    EXPECT_EQ(r.trades[0].takerOrderId, 77u);
+    EXPECT_EQ(r.trades[0].price, 9950);
+    EXPECT_EQ(r.trades[0].quantity, 2);
+    EXPECT_EQ(r.trades[0].takerSide, Side::Sell);
+    EXPECT_EQ(r.trades[1].makerOrderId, 42u);
+    EXPECT_EQ(r.trades[1].takerOrderId, 77u);
+    EXPECT_EQ(r.trades[1].price, 9900);
+    EXPECT_EQ(r.trades[1].quantity, 3);
+    EXPECT_EQ(r.trades[1].takerSide, Side::Sell);
+}
+
+// 24. A modification that does not reach the other side trades nothing.
+TEST_F(ModifyOrderTest, NonCrossingModificationHasNoTrades) {
+    ASSERT_TRUE(add(1, 9900, 5, Side::Buy));
+    ASSERT_TRUE(add(2, 10100, 5, Side::Sell));
+    const OrderResult r = modify(1, 10099, 7);
+    EXPECT_TRUE(r.orderAccepted);
+    EXPECT_TRUE(r.trades.empty());
+    EXPECT_EQ(book.bestBid(), std::optional<Price>{10099});
+    EXPECT_EQ(book.bestAsk(), std::optional<Price>{10100});
+}
+
+// --- Book invariants ------------------------------------- [cases 25-29] ---
+
+// 25. Same ID and side after a price change, and still a resting limit
+// order (a market order could not rest or be cancelled).
+TEST_F(ModifyOrderTest, KeepsIdSideAndType) {
+    ASSERT_TRUE(add(1, 9900, 5, Side::Buy));
+    ASSERT_TRUE(modify(1, 9950, 7).orderAccepted);
+    EXPECT_TRUE(idIsActive(1));
+    EXPECT_EQ(book.bestBid(), std::optional<Price>{9950});   // still a bid
+    EXPECT_EQ(book.bestAsk(), std::nullopt);                 // not flipped to ask
+    expectTrades(drainBids(), {{1, kDrainSellId, 9950, 7, Side::Sell}});
+}
+
+// 26. After a modify there is exactly one live order with that ID: a second
+// insert with the ID fails, and it cancels exactly once.
+TEST_F(ModifyOrderTest, NoDuplicateActiveIds) {
+    ASSERT_TRUE(add(1, 9900, 5, Side::Buy));
+    ASSERT_TRUE(modify(1, 9800, 5).orderAccepted);
+    ASSERT_TRUE(modify(1, 9800, 9).orderAccepted);
+    EXPECT_FALSE(add(1, 9700, 5, Side::Buy));
+    EXPECT_FALSE(submit(1, 9700, 5, Side::Buy).orderAccepted);
+    EXPECT_TRUE(book.cancelOrder(1));
+    EXPECT_FALSE(book.cancelOrder(1));
+    EXPECT_EQ(book.bestBid(), std::nullopt);              // no leftover copy at 9900
+}
+
+// 27. Moving the only order out of a level removes that level.
+TEST_F(ModifyOrderTest, EmptyLevelIsRemoved) {
+    ASSERT_TRUE(add(1, 9900, 5, Side::Buy));
+    ASSERT_TRUE(add(2, 9800, 5, Side::Buy));
+    ASSERT_TRUE(modify(1, 9700, 5).orderAccepted);
+    EXPECT_EQ(book.bestBid(), std::optional<Price>{9800});
+}
+
+// 28. Moving to an unused price creates that level (here a new best).
+TEST_F(ModifyOrderTest, NewLevelIsCreated) {
+    ASSERT_TRUE(add(1, 9900, 5, Side::Buy));
+    ASSERT_TRUE(add(2, 9800, 5, Side::Buy));
+    ASSERT_TRUE(add(3, 10100, 5, Side::Sell));
+    ASSERT_TRUE(modify(2, 9950, 5).orderAccepted);
+    EXPECT_EQ(book.bestBid(), std::optional<Price>{9950});
+    ASSERT_TRUE(modify(3, 10050, 5).orderAccepted);
+    EXPECT_EQ(book.bestAsk(), std::optional<Price>{10050});
+}
+
+// 29. A moved order lives in the level for its NEW price. If it stayed in
+// the old 10100 queue with price 10200, the drain would hit it before the
+// order still at 10100.
+TEST_F(ModifyOrderTest, OrderPriceMatchesItsLevel) {
+    ASSERT_TRUE(add(1, 10100, 5, Side::Sell));
+    ASSERT_TRUE(add(2, 10100, 5, Side::Sell));
+    ASSERT_TRUE(add(3, 10200, 5, Side::Sell));
+    ASSERT_TRUE(modify(1, 10200, 5).orderAccepted);
+    expectTrades(drainAsks(), {{2, kDrainBuyId, 10100, 5, Side::Buy},
+                               {3, kDrainBuyId, 10200, 5, Side::Buy},
+                               {1, kDrainBuyId, 10200, 5, Side::Buy}});
+}
+
+// --- Extra invariants (your list was cut off after item 29) ---------------
+
+// Modified orders can still be cancelled, on both paths (kept priority and
+// lost priority), and cancelling them leaves the book clean.
+TEST_F(ModifyOrderTest, ModifiedOrdersCanBeCancelled) {
+    ASSERT_TRUE(add(1, 9900, 5, Side::Buy));
+    ASSERT_TRUE(add(2, 9800, 5, Side::Buy));
+    ASSERT_TRUE(modify(1, 9900, 2).orderAccepted);   // in place
+    ASSERT_TRUE(modify(2, 9850, 8).orderAccepted);   // re-queued
+    EXPECT_TRUE(book.cancelOrder(1));
+    EXPECT_EQ(book.bestBid(), std::optional<Price>{9850});
+    EXPECT_TRUE(book.cancelOrder(2));
+    EXPECT_EQ(book.bestBid(), std::nullopt);
+}
+
+// Market order IDs never rest, so they can never be modified.
+TEST_F(ModifyOrderTest, MarketOrderIdCannotBeModified) {
+    ASSERT_TRUE(add(1, 10100, 2, Side::Sell));
+    Order market = makeOrder(5, 0, 6, Side::Buy);
+    market.orderType = OrderType::Market;
+    ASSERT_TRUE(book.submitOrder(market).orderAccepted);
+    const OrderResult r = modify(5, 10000, 4);
+    EXPECT_FALSE(r.orderAccepted);
+    EXPECT_TRUE(r.trades.empty());
+    EXPECT_EQ(book.bestBid(), std::nullopt);
+}
+
+// Quantity bookkeeping: after a crossing modify, executed + resting equals
+// the requested new quantity.
+TEST_F(ModifyOrderTest, QuantityConservedThroughCrossingModify) {
+    ASSERT_TRUE(add(1, 9900, 5, Side::Buy));
+    ASSERT_TRUE(add(2, 10100, 4, Side::Sell));
+    ASSERT_TRUE(add(3, 10200, 3, Side::Sell));
+    const Quantity requested = 10;
+    const OrderResult r = modify(1, 10200, requested);
+    const Quantity executed = totalQuantity(r.trades);
+    const Quantity resting  = totalQuantity(drainBids());
+    EXPECT_EQ(executed, 7);
+    EXPECT_EQ(executed + resting, requested);
+}
+
+// Identical sequences of submits, cancels and modifies give identical trades.
+TEST(ModifyOrderDeterminism, IdenticalSequencesGiveIdenticalTrades) {
+    std::mt19937_64 rngA(99);
+    std::mt19937_64 rngB(99);
+    OrderBook a;
+    OrderBook b;
+    std::size_t totalTrades = 0;
+
+    // One step of the scripted workload; draws from `rng` and applies to `book`.
+    struct Step {
+        static OrderResult run(OrderBook& book, std::mt19937_64& rng, OrderId id) {
+            std::uniform_int_distribution<int>      actionDist(0, 9);
+            std::uniform_int_distribution<Price>    priceDist(9950, 10050);
+            std::uniform_int_distribution<Quantity> qtyDist(1, 20);
+            std::uniform_int_distribution<OrderId>  targetDist(1, id);
+            std::bernoulli_distribution             buyDist(0.5);
+            const int action = actionDist(rng);
+            const Price price = priceDist(rng);
+            const Quantity qty = qtyDist(rng);
+            const OrderId target = targetDist(rng);
+            const Side side = buyDist(rng) ? Side::Buy : Side::Sell;
+            if (action < 6) {
+                return book.submitOrder(makeOrder(id, price, qty, side));
+            }
+            if (action < 8) {
+                return book.modifyOrder(target, price, qty);
+            }
+            OrderResult r;
+            r.orderAccepted = book.cancelOrder(target);
+            return r;
+        }
+    };
+
+    for (OrderId id = 1; id <= 400; ++id) {
+        const OrderResult ra = Step::run(a, rngA, id);
+        const OrderResult rb = Step::run(b, rngB, id);
+        ASSERT_EQ(ra.orderAccepted, rb.orderAccepted) << "step " << id;
+        std::vector<ExpectedTrade> expected;
+        for (const Trade& t : ra.trades) {
+            expected.push_back({t.makerOrderId, t.takerOrderId, t.price, t.quantity, t.takerSide});
+        }
+        expectTrades(rb.trades, expected);
+        totalTrades += ra.trades.size();
+        EXPECT_FALSE(a.bestBid().has_value() && a.bestAsk().has_value() &&
+                     a.bestBid().value() >= a.bestAsk().value())
+            << "book crossed or locked after step " << id;
+    }
+    EXPECT_GT(totalTrades, 0u) << "sequence never traded; test is not exercising matching";
     EXPECT_EQ(a.bestBid(), b.bestBid());
     EXPECT_EQ(a.bestAsk(), b.bestAsk());
 }

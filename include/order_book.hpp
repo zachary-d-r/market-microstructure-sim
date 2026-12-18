@@ -23,6 +23,7 @@ public:
     bool addRestingOrder(const Order &order);            // Add a resting limit order to the order book
     bool cancelOrder(OrderId id);                        // Cancel an existing order
     OrderResult submitOrder(Order order);                // Submit an order
+    OrderResult modifyOrder(OrderId id, Price newPrice, Quantity newQuantity);  // Modify an existing order
 
     std::optional<Price> bestBid() const;                // Return the best bid price
     std::optional<Price> bestAsk() const;                // Return the best ask price

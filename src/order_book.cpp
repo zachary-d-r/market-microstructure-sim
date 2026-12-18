@@ -134,3 +134,32 @@ OrderResult OrderBook::submitOrder(Order order) {
     return result;
 
 }
+
+OrderResult OrderBook::modifyOrder(OrderId id, Price newPrice, Quantity newQuantity) {
+
+    OrderResult result;
+
+    // Make sure the order exists and get its location
+    std::unordered_map<OrderId, std::list<Order>::iterator>::iterator orderLocation = OrderIndex.find(id);
+    if (orderLocation == OrderIndex.end()) { return result; }
+
+    std::list<Order>::iterator order = orderLocation->second;
+
+    // Validate our new order
+    if (!(newQuantity > 0 && newPrice > 0)) { return result; }
+
+    // First, if we just decreased our quantity, order priority is maintained
+    if ((newQuantity <= order->quantity) && (order->price == newPrice)) {
+        order->quantity = newQuantity;
+        result.orderAccepted = true;
+        return result;
+    }
+
+    // Change the order, cancel the old one, and submit the new one
+    Order newOrder = *order;
+    newOrder.price = newPrice;
+    newOrder.quantity = newQuantity;
+    cancelOrder(order->id);
+    return submitOrder(newOrder);
+
+}
