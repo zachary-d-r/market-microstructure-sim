@@ -20,6 +20,7 @@ private:
 
 public:
     bool validateOrder(const Order &order) const;        // Make sure our order is a valid order
+    bool containsOrder(OrderId id) const;
     bool addRestingOrder(const Order &order);            // Add a resting limit order to the order book
     OrderResult cancelOrder(OrderId id);                        // Cancel an existing order
     OrderResult submitOrder(Order order);                // Submit an order

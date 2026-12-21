@@ -21,6 +21,7 @@ option(MMSIM_BUILD_TESTS        "Build unit tests"                       ON)
 option(MMSIM_WARNINGS_AS_ERRORS "Treat compiler warnings as errors"      OFF)
 option(MMSIM_ENABLE_ASAN_UBSAN  "Build with AddressSanitizer + UBSan"    OFF)
 option(MMSIM_ENABLE_TSAN        "Build with ThreadSanitizer"             OFF)
+option(MMSIM_BUILD_BENCHMARKS   "Build benchmark executables"            ON)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(CompilerWarnings)
@@ -34,6 +35,8 @@ add_library(mmsim_lob
   src/replay_engine.cpp
   src/csv_parser.cpp
   src/active_order_set.cpp
+  src/event_generator.cpp
+  src/statistics.cpp
 )
 target_include_directories(mmsim_lob PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 mmsim_set_warnings(mmsim_lob)
@@ -44,6 +47,13 @@ add_executable(replay src/main_replay.cpp)
 target_link_libraries(replay PRIVATE mmsim_lob)
 mmsim_set_warnings(replay)
 mmsim_set_sanitizers(replay)
+
+# ---------------------------------------------------------------------------
+# Benchmarks (build with the "benchmark" preset: Release, -O3, no sanitizers)
+# ---------------------------------------------------------------------------
+if(MMSIM_BUILD_BENCHMARKS)
+  add_subdirectory(benchmarks)
+endif()
 
 # ---------------------------------------------------------------------------
 # Tests

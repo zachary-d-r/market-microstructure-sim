@@ -165,3 +165,7 @@ OrderResult OrderBook::modifyOrder(OrderId id, Price newPrice, Quantity newQuant
     return submitOrder(newOrder);
 
 }
+
+bool OrderBook::containsOrder(OrderId id) const {
+    return OrderBook::OrderIndex.contains(id);
+}
