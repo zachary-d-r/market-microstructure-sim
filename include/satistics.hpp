@@ -22,5 +22,9 @@ namespace statistics {
 
     double standardDeviation(const std::vector<double> &values);
 
+    double percentile(const std::vector<double> &values, double p);
+
+    std::vector<double> percentiles(const std::vector<double> &values, const std::vector<double> &ps);
+
     SummaryStatistics summarize(const std::vector<double> &values);
 }
