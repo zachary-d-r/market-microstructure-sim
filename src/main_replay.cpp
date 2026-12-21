@@ -1,20 +1,70 @@
-// Single-threaded deterministic replay + latency benchmark.
-
 #include "order_book.hpp"
-#include "types.hpp"
+#include "replay_engine.hpp"
+#include "csv_parser.hpp"
+
 #include <iostream>
+#include <string>
+#include <vector>
+#include <optional>
+#include <exception>
 
-int main(int /*argc*/, char* /*argv*/[]) {
-    // TODO: load events, replay them through the book, report latency.
+template <typename T>
+void printOptional(const std::string &label,
+                   const std::optional<T> &value) {
+    std::cout << label;
 
-    Order order1;
+    if (value.has_value()) {
+        std::cout << value.value();
+    } else {
+        std::cout << "N/A";
+    }
 
-    order1.id = 0;
-    order1.price = 100;
-    order1.quantity = 50;
-    order1.side = Side::Buy;
+    std::cout << '\n';
+}
 
-    std::cout << order1.id << std::endl << order1.price << std::endl << sizeof(Order) << std::endl;
+int main(int argc, char *argv[]) {
+    if (argc != 2) {
+        std::cerr << "Usage: " << argv[0] << " <events.csv>\n";
+        return 1;
+    }
 
-    return 0;
+    const std::string filename = argv[1];
+
+    try {
+        OrderBook orderBook;
+        ReplayEngine replayEngine;
+
+        std::vector<Event> events = parse(filename);
+        ReplayResult result = replayEngine.replay(orderBook, events);
+
+        if (!result.streamValidity) {
+            std::cerr << "Error: Invalid event sequence ordering.\n";
+            return 1;
+        }
+
+        std::cout << "================================\n";
+        std::cout << " Market Microstructure Simulator\n";
+        std::cout << "================================\n\n";
+
+        std::cout << "Input file:       " << filename << '\n';
+        std::cout << "Events processed: " << result.eventsProcessed << '\n';
+        std::cout << "Events accepted:  " << result.eventsAccepted << '\n';
+        std::cout << "Events rejected:  "
+                  << result.eventsProcessed - result.eventsAccepted << '\n';
+        std::cout << "Trades generated: " << result.trades.size() << '\n';
+
+        std::cout << "\nFinal Market State\n";
+        std::cout << "------------------\n";
+
+        printOptional("Best bid:  ", orderBook.bestBid());
+        printOptional("Best ask:  ", orderBook.bestAsk());
+        printOptional("Spread:    ", orderBook.spread());
+        printOptional("Midprice:  ", orderBook.midprice());
+
+        return 0;
+    }
+    catch (const std::exception &error) {
+        std::cerr << "Error: " << error.what() << '\n';
+        return 1;
+    }
 }

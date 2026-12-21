@@ -33,6 +33,7 @@ add_library(mmsim_lob
   src/order_book.cpp
   src/replay_engine.cpp
   src/csv_parser.cpp
+  src/active_order_set.cpp
 )
 target_include_directories(mmsim_lob PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 mmsim_set_warnings(mmsim_lob)
