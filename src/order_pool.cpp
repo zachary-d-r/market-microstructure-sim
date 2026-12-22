@@ -22,7 +22,9 @@ std::optional<std::size_t> OrderPool::acquire(const Order &order) {
     OrderPool::freeSlots.pop_back();
 
     // Copy the incoming order into storage at that index and mark it as occupied
-    OrderPool::storage[index] = order;
+    OrderPool::storage[index].order = order;
+    OrderPool::storage[index].previous = INVALID_INDEX;
+    OrderPool::storage[index].next = INVALID_INDEX;
     OrderPool::occupied[index] = true;
 
     return index;
@@ -55,7 +57,7 @@ bool OrderPool::full() const {
     return OrderPool::freeSlots.empty();
 }
 
-Order &OrderPool::get(std::size_t index) {
+OrderNode &OrderPool::get(std::size_t index) {
     if (!OrderPool::isOccupied(index)) {
         throw std::out_of_range("Invalid or unoccupied pool index...");
     }
@@ -64,7 +66,7 @@ Order &OrderPool::get(std::size_t index) {
 
 }
 
-const Order &OrderPool::get(std::size_t index) const {
+const OrderNode &OrderPool::get(std::size_t index) const {
     if (!OrderPool::isOccupied(index)) {
         throw std::out_of_range("Invalid or unoccupied pool index...");
     }

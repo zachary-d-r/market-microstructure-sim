@@ -1,10 +1,12 @@
 #pragma once
 #include <vector>
 #include "types.hpp"
+#include "order_node.hpp"
+#include <optional>
 
 class OrderPool {
 private:
-    std::vector<Order> storage;
+    std::vector<OrderNode> storage;
     std::vector<std::size_t> freeSlots;
     std::vector<bool> occupied;
 
@@ -12,8 +14,8 @@ public:
     explicit OrderPool(std::size_t capacity);
     std::optional<std::size_t> acquire(const Order &order);
     bool release(std::size_t index);
-    Order &get(std::size_t index);
-    const Order &get(std::size_t index) const;
+    OrderNode &get(std::size_t index);
+    const OrderNode &get(std::size_t index) const;
     bool isOccupied(std::size_t index) const;
     std::size_t capacity() const;
     std::size_t size() const;

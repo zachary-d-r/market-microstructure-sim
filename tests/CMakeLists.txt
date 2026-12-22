@@ -24,3 +24,4 @@ mmsim_add_test(test_active_order_set test_active_order_set.cpp LIBS mmsim_lob TI
 mmsim_add_test(test_event_generator test_event_generator.cpp LIBS mmsim_lob TIMEOUT 120)
 mmsim_add_test(test_statistics test_statistics.cpp LIBS mmsim_lob)
 mmsim_add_test(test_order_pool test_order_pool.cpp LIBS mmsim_lob)
+mmsim_add_test(test_price_level test_price_level.cpp LIBS mmsim_lob)
