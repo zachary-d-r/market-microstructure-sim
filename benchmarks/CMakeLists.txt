@@ -27,3 +27,10 @@ add_executable(benchmark_locality benchmark_locality.cpp)
 target_link_libraries(benchmark_locality PRIVATE mmsim_lob)
 mmsim_set_warnings(benchmark_locality)
 mmsim_set_sanitizers(benchmark_locality)
+
+# Workload characterisation: event mix, book depth and matching activity for
+# the default generator config (not a timing benchmark).
+add_executable(analyze_workload analyze_workload.cpp)
+target_link_libraries(analyze_workload PRIVATE mmsim_lob)
+mmsim_set_warnings(analyze_workload)
+mmsim_set_sanitizers(analyze_workload)

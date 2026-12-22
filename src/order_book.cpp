@@ -169,3 +169,11 @@ OrderResult OrderBook::modifyOrder(OrderId id, Price newPrice, Quantity newQuant
 bool OrderBook::containsOrder(OrderId id) const {
     return OrderBook::OrderIndex.contains(id);
 }
+
+std::size_t OrderBook::activeOrderCount() const {
+    return OrderBook::OrderIndex.size();
+}
+
+std::size_t OrderBook::priceLevelCount() const {
+    return OrderBook::Asks.size() + OrderBook::Bids.size();
+}

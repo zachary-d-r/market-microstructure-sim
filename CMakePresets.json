@@ -78,7 +78,8 @@
       "targets": [
         "benchmark_replay",
         "benchmark_latency",
-        "benchmark_locality"
+        "benchmark_locality",
+        "analyze_workload"
       ]
     },
     {

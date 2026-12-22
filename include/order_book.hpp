@@ -31,4 +31,7 @@ public:
     std::optional<Price> spread() const;                 // Return the spread price
     std::optional<double> midprice() const;               // Retrun the mid price
 
+    std::size_t activeOrderCount() const;
+    std::size_t priceLevelCount() const;
+
 };
