@@ -32,6 +32,9 @@ include(Sanitizers)
 # ---------------------------------------------------------------------------
 add_library(mmsim_lob
   src/order_book.cpp
+  src/standard_storage.cpp
+  src/pooled_storage.cpp
+  src/optimized_order_book.cpp
   src/replay_engine.cpp
   src/csv_parser.cpp
   src/active_order_set.cpp

@@ -25,3 +25,4 @@ mmsim_add_test(test_event_generator test_event_generator.cpp LIBS mmsim_lob TIME
 mmsim_add_test(test_statistics test_statistics.cpp LIBS mmsim_lob)
 mmsim_add_test(test_order_pool test_order_pool.cpp LIBS mmsim_lob)
 mmsim_add_test(test_price_level test_price_level.cpp LIBS mmsim_lob)
+mmsim_add_test(test_optimized_order_book test_optimized_order_book.cpp LIBS mmsim_lob TIMEOUT 60)
