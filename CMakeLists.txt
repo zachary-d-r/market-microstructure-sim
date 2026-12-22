@@ -37,6 +37,7 @@ add_library(mmsim_lob
   src/active_order_set.cpp
   src/event_generator.cpp
   src/statistics.cpp
+  src/order_pool.cpp
 )
 target_include_directories(mmsim_lob PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 mmsim_set_warnings(mmsim_lob)
