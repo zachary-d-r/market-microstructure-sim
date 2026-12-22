@@ -1,7 +1,7 @@
 #include "order_book.hpp"
 #include "replay_engine.hpp"
 #include "event_generator.hpp"
-#include "satistics.hpp"
+#include "statistics.hpp"
 
 #include <chrono>
 #include <cstdint>

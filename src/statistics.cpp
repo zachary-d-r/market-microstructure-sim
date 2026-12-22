@@ -1,6 +1,7 @@
-#include "satistics.hpp"
+#include "statistics.hpp"
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 
 double statistics::mean(const std::vector<double> &values) {
     if (values.empty()) {

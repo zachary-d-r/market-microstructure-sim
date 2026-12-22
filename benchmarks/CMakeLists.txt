@@ -15,3 +15,15 @@ add_executable(benchmark_replay benchmark_replay.cpp)
 target_link_libraries(benchmark_replay PRIVATE mmsim_lob)
 mmsim_set_warnings(benchmark_replay)
 mmsim_set_sanitizers(benchmark_replay)
+
+# Per-event latency distribution (uses the statistics library in mmsim_lob).
+add_executable(benchmark_latency benchmark_latency.cpp)
+target_link_libraries(benchmark_latency PRIVATE mmsim_lob)
+mmsim_set_warnings(benchmark_latency)
+mmsim_set_sanitizers(benchmark_latency)
+
+# Cache-locality comparison: std::vector vs std::list traversal.
+add_executable(benchmark_locality benchmark_locality.cpp)
+target_link_libraries(benchmark_locality PRIVATE mmsim_lob)
+mmsim_set_warnings(benchmark_locality)
+mmsim_set_sanitizers(benchmark_locality)
