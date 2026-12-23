@@ -29,6 +29,22 @@ struct GeneratorConfig {
 
     Quantity minQuantity = 1;
     Quantity maxQuantity = 100;
+
+    bool passivePricing = false;
+
+    Price minBuyPrice = 9'900;
+    Price maxBuyPrice = 9'999;
+
+    Price minSellPrice = 10'001;
+    Price maxSellPrice = 10'100;
+
+    std::size_t initialDepth = 0;
+    std::size_t targetDepth = 0;
+};
+
+struct GeneratedWorkload {
+    std::vector<Event> initialEvents;
+    std::vector<Event> measuredEvents;
 };
 
 class EventGenerator {
@@ -45,16 +61,25 @@ private:
     std::bernoulli_distribution sideDistribution;
     std::uniform_int_distribution<Price> priceDistribution;
     std::uniform_int_distribution<Quantity> quantityDistribution;
+    std::uniform_int_distribution<Price> buyPriceDistribution;
+    std::uniform_int_distribution<Price> sellPriceDistribution;
+
+    std::discrete_distribution<int> belowTargetDistribution;
+    std::discrete_distribution<int> withinTargetDistribution;
+    std::discrete_distribution<int> aboveTargetDistribution;
 
     Event generateSubmission(OrderType orderType);
     Event generateCancellation();
     Event generateModification();
     void synchronize(const Event &event, const OrderResult &result);
+    Price generatePrice(Side side);
+    std::vector<Event> generateInitialEvents();
+    int sampleEventType();
 
     static GeneratorConfig validateConfig(const GeneratorConfig &conf);
 
 public:
     EventGenerator(GeneratorConfig conf);
-    std::vector<Event> generateEvents();
+    GeneratedWorkload generateEvents();
 
 };

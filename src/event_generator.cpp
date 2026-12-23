@@ -5,7 +5,9 @@ GeneratorConfig EventGenerator::validateConfig(const GeneratorConfig &conf) {
     if (conf.minPrice <= 0 || conf.maxPrice < conf.minPrice || 
         conf.minQuantity <= 0 || conf.maxQuantity < conf.minQuantity ||
         conf.limitWeight + conf.marketWeight + conf.modificationWeight + conf.cancellationWeight == 0 ||
-        conf.buyProbability > 100) {
+        conf.buyProbability > 100 || conf.minBuyPrice <= 0 || conf.maxBuyPrice < conf.minBuyPrice ||
+        conf.minSellPrice <= 0 || conf.maxSellPrice < conf.minSellPrice || conf.maxBuyPrice >= conf.minSellPrice ||
+        (conf.initialDepth > 0 && !conf.passivePricing)) {
             throw std::invalid_argument("Invalid config...");
         }
     return conf;
@@ -22,7 +24,12 @@ EventGenerator::EventGenerator(GeneratorConfig conf)
       }),
       sideDistribution(config.buyProbability / 100.0),
       priceDistribution(config.minPrice, config.maxPrice),
-      quantityDistribution(config.minQuantity, config.maxQuantity)
+      quantityDistribution(config.minQuantity, config.maxQuantity),
+      buyPriceDistribution(config.minBuyPrice, config.maxBuyPrice),
+      sellPriceDistribution(config.minSellPrice, config.maxSellPrice),
+      belowTargetDistribution({80, 5, 5, 10}),
+      withinTargetDistribution({45, 30, 15, 10}),
+      aboveTargetDistribution({20, 45, 25, 10})
 {
 }
 
@@ -41,9 +48,9 @@ Event EventGenerator::generateSubmission(OrderType orderType) {
     event.order.id = EventGenerator::orderIdCounter;
     event.order.orderType = orderType;
 
-    event.order.price = orderType == OrderType::Limit ? EventGenerator::priceDistribution(EventGenerator::generator) : 0;
-    event.order.quantity = EventGenerator::quantityDistribution(EventGenerator::generator);
     event.order.side = EventGenerator::sideDistribution(EventGenerator::generator) ? Side::Buy : Side::Sell;
+    event.order.price = orderType == OrderType::Limit ? EventGenerator::generatePrice(event.order.side) : 0;
+    event.order.quantity = EventGenerator::quantityDistribution(EventGenerator::generator);
 
     return event;
 }
@@ -73,7 +80,8 @@ Event EventGenerator::generateModification() {
     event.sequenceNumber = EventGenerator::sequenceNumberCounter;
 
     event.order.id = EventGenerator::activeOrderSet.randomId(EventGenerator::generator).value();
-    event.order.price = EventGenerator::priceDistribution(EventGenerator::generator);
+    Side side = EventGenerator::orderBook.getOrderSide(event.order.id).value();
+    event.order.price = EventGenerator::generatePrice(side);
     event.order.quantity = EventGenerator::quantityDistribution(EventGenerator::generator);
 
     return event;
@@ -90,15 +98,16 @@ void EventGenerator::synchronize(const Event &event, const OrderResult &result) 
     }
 }
 
-std::vector<Event> EventGenerator::generateEvents() {
+GeneratedWorkload EventGenerator::generateEvents() {
 
     if (EventGenerator::hasGenerated) {
         throw std::logic_error("Already used generator...");
     }
     EventGenerator::hasGenerated = true;
-
-    std::vector<Event> events;
-    events.reserve(EventGenerator::config.events);
+    
+    GeneratedWorkload workload;
+    workload.initialEvents = generateInitialEvents();
+    workload.measuredEvents.reserve(EventGenerator::config.events);
 
     ReplayEngine replayEngine;
 
@@ -106,7 +115,7 @@ std::vector<Event> EventGenerator::generateEvents() {
 
         Event event{};
 
-        int category = EventGenerator::activeOrderSet.empty() ? 0 : eventTypeDistribution(generator);
+        int category = sampleEventType();
 
         switch (category)
         {
@@ -135,8 +144,67 @@ std::vector<Event> EventGenerator::generateEvents() {
 
         EventGenerator::synchronize(event, result);
 
+        workload.measuredEvents.push_back(event);
+    }
+
+    return workload;
+}
+
+Price EventGenerator::generatePrice(Side side) {
+
+    // If passive pricing is disabled, sample from the original priceDistribution
+    if (!EventGenerator::config.passivePricing) {
+        return EventGenerator::priceDistribution(EventGenerator::generator);
+    }
+
+    // If the side is Side::Buy, sample from buyPriceDistribution
+    if (side == Side::Buy) {
+        return EventGenerator::buyPriceDistribution(EventGenerator::generator);
+    }
+
+    // Otherwise sample from sellPriceDistribution
+    else {
+        return EventGenerator::sellPriceDistribution(EventGenerator::generator);
+    }
+}
+
+std::vector<Event> EventGenerator::generateInitialEvents() {
+    std::vector<Event> events;
+    events.reserve(EventGenerator::config.initialDepth);
+
+    ReplayEngine replayEngine;
+
+    for (std::size_t i = 0; i < EventGenerator::config.initialDepth; i++) {
+        Event event = EventGenerator::generateSubmission(OrderType::Limit);
+
+        OrderResult result = replayEngine.processEvent(
+            EventGenerator::orderBook, event
+        );
+
+        if (!result.orderAccepted || !result.trades.empty()) {
+            throw std::runtime_error("Invalid initial population event");
+        }
+
+        EventGenerator::synchronize(event, result);
         events.push_back(event);
     }
 
     return events;
+}
+
+int EventGenerator::sampleEventType() {
+
+    // Make sure the active order set is not empty
+    if (EventGenerator::activeOrderSet.empty()) { return 0; }
+
+    // If config.targetDepth == 0, sample from the original eventTypeDistribution
+    if (EventGenerator::config.targetDepth == 0) {
+        return EventGenerator::eventTypeDistribution(generator);
+    }
+
+    double ratio = static_cast<double>(EventGenerator::activeOrderSet.size()) / static_cast<double>(EventGenerator::config.targetDepth);
+
+    if (ratio < 0.8) { return EventGenerator::belowTargetDistribution(generator); }
+    else if (ratio > 1.2) { return EventGenerator::aboveTargetDistribution(generator); }
+    else { return EventGenerator::withinTargetDistribution(generator); }
 }

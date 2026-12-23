@@ -1,7 +1,10 @@
 // Unit tests for EventGenerator.
 //
 // EventGenerator(GeneratorConfig) validates its config, then generateEvents()
-// returns config.events events built with a seeded std::mt19937. Internally it
+// returns a GeneratedWorkload whose measuredEvents holds config.events events
+// built with a seeded std::mt19937. These tests use the default config
+// (initialDepth 0, no passive pricing, no depth feedback), so initialEvents is
+// empty; the extended features are tested in test_event_generator_workload.cpp. Internally it
 // keeps its own OrderBook and ActiveOrderSet so cancels and modifies only ever
 // target resting orders.
 //
@@ -44,7 +47,7 @@ GeneratorConfig makeConfig(std::uint32_t seed, std::uint64_t events) {
 
 std::vector<Event> generate(const GeneratorConfig& config) {
     EventGenerator generator(config);
-    return generator.generateEvents();
+    return generator.generateEvents().measuredEvents;
 }
 
 bool isLimitSubmit(const Event& event) {
@@ -569,8 +572,8 @@ TEST(EventGeneratorDeterminismTest, IdenticalConfigsProduceIdenticalStreams) {
     config.maxQuantity = 50;
     EventGenerator first(config);
     EventGenerator second(config);
-    const std::vector<Event> a = first.generateEvents();
-    const std::vector<Event> b = second.generateEvents();
+    const std::vector<Event> a = first.generateEvents().measuredEvents;
+    const std::vector<Event> b = second.generateEvents().measuredEvents;
     ASSERT_EQ(a.size(), b.size());
     for (std::size_t i = 0; i < a.size(); ++i) {
         ASSERT_TRUE(sameEvent(a[i], b[i])) << "streams diverge at " << describe(a[i], i);
@@ -585,8 +588,8 @@ TEST(EventGeneratorDeterminismTest, GeneratorsDoNotShareState) {
 
     EventGenerator a(configA);
     EventGenerator b(configB);
-    const std::vector<Event> bFirst = b.generateEvents();
-    const std::vector<Event> aAfter = a.generateEvents();
+    const std::vector<Event> bFirst = b.generateEvents().measuredEvents;
+    const std::vector<Event> aAfter = a.generateEvents().measuredEvents;
 
     ASSERT_EQ(aAlone.size(), aAfter.size());
     for (std::size_t i = 0; i < aAlone.size(); ++i) {
@@ -712,14 +715,14 @@ TEST(EventGeneratorReplayTest, ReplayingTwiceGivesIdenticalTrades) {
 // would continue from a dirty state. It is defined to throw instead.
 TEST(EventGeneratorLifecycleTest, SecondGenerateCallThrowsLogicError) {
     EventGenerator generator(makeConfig(9, 100));
-    const std::vector<Event> first = generator.generateEvents();
+    const std::vector<Event> first = generator.generateEvents().measuredEvents;
     EXPECT_EQ(first.size(), 100u);
     EXPECT_THROW(generator.generateEvents(), std::logic_error);
 }
 
 TEST(EventGeneratorLifecycleTest, SecondCallThrowsEvenWhenFirstGeneratedZeroEvents) {
     EventGenerator generator(makeConfig(9, 0));
-    const std::vector<Event> first = generator.generateEvents();
+    const std::vector<Event> first = generator.generateEvents().measuredEvents;
     EXPECT_TRUE(first.empty());
     EXPECT_THROW(generator.generateEvents(), std::logic_error);
 }

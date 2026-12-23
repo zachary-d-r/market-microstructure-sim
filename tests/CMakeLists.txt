@@ -22,7 +22,13 @@ mmsim_add_test(test_active_order_set test_active_order_set.cpp LIBS mmsim_lob TI
 
 # The 1M-event stress test needs more than 10 s under ASan/UBSan.
 mmsim_add_test(test_event_generator test_event_generator.cpp LIBS mmsim_lob TIMEOUT 120)
+mmsim_add_test(test_event_generator_workload test_event_generator_workload.cpp LIBS mmsim_lob TIMEOUT 300)
 mmsim_add_test(test_statistics test_statistics.cpp LIBS mmsim_lob)
 mmsim_add_test(test_order_pool test_order_pool.cpp LIBS mmsim_lob)
 mmsim_add_test(test_price_level test_price_level.cpp LIBS mmsim_lob)
 mmsim_add_test(test_optimized_order_book test_optimized_order_book.cpp LIBS mmsim_lob TIMEOUT 60)
+
+# Benchmark support library (only exists when benchmarks are built).
+if(TARGET mmsim_bench)
+  mmsim_add_test(test_bench_support test_bench_support.cpp LIBS mmsim_bench)
+endif()

@@ -48,6 +48,8 @@ public:
 
     std::size_t activeOrderCount() const;
     std::size_t priceLevelCount() const;
+
+    std::optional<Side> getOrderSide(OrderId id);
 };
 
 /*
@@ -213,4 +215,15 @@ std::size_t BasicOrderBook<Storage>::activeOrderCount() const {
 template <OrderBookStorage Storage>
 std::size_t BasicOrderBook<Storage>::priceLevelCount() const {
     return BasicOrderBook<Storage>::storage.levelCount();
+}
+
+template <OrderBookStorage Storage>
+std::optional<Side> BasicOrderBook<Storage>::getOrderSide(OrderId id) {
+    Order *order = storage.find(id);
+    
+    if (order == nullptr) {
+        return std::nullopt;
+    }
+
+    return order->side;
 }

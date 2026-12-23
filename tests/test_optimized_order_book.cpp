@@ -304,7 +304,7 @@ TEST(PooledStorageTest, FrontOnEmptySideThrows) {
 
 class OptimizedOrderBookTest : public ::testing::Test {
 protected:
-    OptimizedOrderBook book{std::in_place, 64};
+    OptimizedOrderBook book{std::in_place, std::size_t{64}};
 };
 
 TEST_F(OptimizedOrderBookTest, RestingLimitOrdersAndCancel) {
@@ -466,7 +466,7 @@ TEST_F(OptimizedOrderBookTest, InvalidModifyIsRejected) {
 // With the pool full, a new limit order is rejected before matching: no trades,
 // nothing changes. This holds even if it would have filled completely.
 TEST(OptimizedOrderBookCapacityTest, FullPoolRejectsLimitOrderBeforeMatching) {
-    OptimizedOrderBook book(std::in_place, 2);
+    OptimizedOrderBook book(std::in_place, std::size_t{2});
     ASSERT_TRUE(book.submitOrder(limitOrder(1, Side::Sell, 100, 5)).orderAccepted);
     ASSERT_TRUE(book.submitOrder(limitOrder(2, Side::Sell, 101, 5)).orderAccepted);
 
@@ -486,7 +486,7 @@ TEST(OptimizedOrderBookCapacityTest, FullPoolRejectsLimitOrderBeforeMatching) {
 // Market orders never need a slot: they still trade with the pool full, and
 // fills free slots for later limit orders.
 TEST(OptimizedOrderBookCapacityTest, MarketOrdersWorkWhenFullAndFreeSlots) {
-    OptimizedOrderBook book(std::in_place, 2);
+    OptimizedOrderBook book(std::in_place, std::size_t{2});
     ASSERT_TRUE(book.submitOrder(limitOrder(1, Side::Sell, 100, 5)).orderAccepted);
     ASSERT_TRUE(book.submitOrder(limitOrder(2, Side::Sell, 101, 5)).orderAccepted);
     const OrderResult m = book.submitOrder(marketOrder(3, Side::Buy, 5));
@@ -499,7 +499,7 @@ TEST(OptimizedOrderBookCapacityTest, MarketOrdersWorkWhenFullAndFreeSlots) {
 
 // Cancels free slots too.
 TEST(OptimizedOrderBookCapacityTest, CancelFreesSlot) {
-    OptimizedOrderBook book(std::in_place, 1);
+    OptimizedOrderBook book(std::in_place, std::size_t{1});
     ASSERT_TRUE(book.submitOrder(limitOrder(1, Side::Buy, 100, 1)).orderAccepted);
     EXPECT_FALSE(book.submitOrder(limitOrder(2, Side::Buy, 100, 1)).orderAccepted);
     ASSERT_TRUE(book.cancelOrder(1).orderAccepted);
@@ -509,7 +509,7 @@ TEST(OptimizedOrderBookCapacityTest, CancelFreesSlot) {
 // modifyOrder cancels before resubmitting, so it succeeds with a full pool,
 // for both the in-place and the cancel-and-resubmit paths.
 TEST(OptimizedOrderBookCapacityTest, ModifyWorksWhenFull) {
-    OptimizedOrderBook book(std::in_place, 2);
+    OptimizedOrderBook book(std::in_place, std::size_t{2});
     ASSERT_TRUE(book.submitOrder(limitOrder(1, Side::Buy, 100, 5)).orderAccepted);
     ASSERT_TRUE(book.submitOrder(limitOrder(2, Side::Sell, 105, 5)).orderAccepted);
     EXPECT_TRUE(book.modifyOrder(1, 100, 3).orderAccepted);   // in place
@@ -524,7 +524,7 @@ TEST(OptimizedOrderBookCapacityTest, ModifyWorksWhenFull) {
 }
 
 TEST(OptimizedOrderBookCapacityTest, ZeroCapacityAcceptsOnlyMarketOrders) {
-    OptimizedOrderBook book(std::in_place, 0);
+    OptimizedOrderBook book(std::in_place, std::size_t{0});
     EXPECT_FALSE(book.submitOrder(limitOrder(1, Side::Buy, 100, 1)).orderAccepted);
     EXPECT_TRUE(book.submitOrder(marketOrder(2, Side::Buy, 1)).orderAccepted);
     EXPECT_EQ(book.activeOrderCount(), 0u);
@@ -532,7 +532,7 @@ TEST(OptimizedOrderBookCapacityTest, ZeroCapacityAcceptsOnlyMarketOrders) {
 
 // Heavy churn through a tiny pool: slots are recycled indefinitely.
 TEST(OptimizedOrderBookCapacityTest, SlotReuseUnderChurn) {
-    OptimizedOrderBook book(std::in_place, 3);
+    OptimizedOrderBook book(std::in_place, std::size_t{3});
     OrderId id = 1;
     for (int round = 0; round < 30'000; ++round) {
         const OrderId maker = id++;
@@ -610,7 +610,7 @@ std::vector<Event> generateStream(std::uint32_t seed, std::uint64_t count, std::
     config.maxPrice = maxPrice;
     config.maxQuantity = maxQuantity;
     EventGenerator generator(config);
-    return generator.generateEvents();
+    return generator.generateEvents().measuredEvents;
 }
 
 // A hand-written stream that hits every path: resting, partial and full
@@ -652,7 +652,7 @@ std::vector<Event> scriptedStream() {
 TEST(OrderBookDifferentialTest, ScriptedScenarioIdentical) {
     const std::vector<Event> events = scriptedStream();
     OrderBook standard;
-    OptimizedOrderBook pooled(std::in_place, 64);
+    OptimizedOrderBook pooled(std::in_place, std::size_t{64});
     const DiffStats stats = runDifferential(standard, pooled, events);
     EXPECT_EQ(stats.events, events.size());
     EXPECT_GT(stats.trades, 5u);
@@ -662,7 +662,7 @@ TEST(OrderBookDifferentialTest, ScriptedScenarioIdentical) {
 TEST(OrderBookDifferentialTest, ReplayResultsIdentical) {
     const std::vector<Event> events = generateStream(7, 50'000, 40, 30, 10, 20, 9'990, 10'010, 50);
     OrderBook standard;
-    OptimizedOrderBook pooled(std::in_place, 50'000);
+    OptimizedOrderBook pooled(std::in_place, std::size_t{50'000});
     ReplayEngine engine;
     const ReplayResult a = engine.replay(standard, events);
     const ReplayResult b = engine.replay(pooled, events);
